@@ -1376,7 +1376,8 @@ class PowercutScraper:
         )
         additional_pattern_3 = re.compile(
             rf"з\s+({clock})\s+(?:по|до)\s+({clock})\s+додатково\s+"
-            rf"застосовуються\s+(?:від\w*ення\s+)?{queue_word}\s+"
+            rf"(?:застосовується|застосовуються)\s+"
+            rf"(?:від\w*ення\s+)?{queue_word}\s+"
             rf"({queue_list})",
             re.IGNORECASE,
         )
