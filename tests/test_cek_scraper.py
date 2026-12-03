@@ -87,6 +87,27 @@ class ExtractModificationsTest(unittest.TestCase):
             },
         )
 
+    def test_additional_range_accepts_singular_applies_verb(self) -> None:
+        message = (
+            '📢 Повідомляємо про зміни в ГПВ 03 ГРУДНЯ, за розпорядженням '
+            'диспетчерського центру НЕК "Укренерго" з 01:15 до 06:00 '
+            "додатково застосовується відлючення черги 1.1, 1.2 та 2.2 ‼️"
+        )
+
+        self.assertTrue(self.scraper.is_partial_schedule_update(message))
+        self.assertEqual(
+            self.scraper.extract_time_range_from_header(message),
+            ("01:15", "06:00"),
+        )
+        self.assertEqual(
+            set(self.scraper.extract_modifications(message)),
+            {
+                (1.1, "additional", "01:15-06:00"),
+                (1.2, "additional", "01:15-06:00"),
+                (2.2, "additional", "01:15-06:00"),
+            },
+        )
+
     def test_cancellation_does_not_create_additional_outage(self) -> None:
         cancellation = "скасовано відключення черги 1.1 - з 12:00 до 14:00"
         self.assertEqual(
