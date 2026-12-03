@@ -108,6 +108,22 @@ class ExtractModificationsTest(unittest.TestCase):
             },
         )
 
+    def test_additional_range_continuation_with_time_before_queue(self) -> None:
+        message = (
+            '📢 Повідомляємо про зміни в ГПВ 03 ГРУДНЯ, за розпорядженням '
+            'диспетчерського центру НЕК "Укренерго" з 20:00 до 23:00 '
+            "додатково застосовується відлючення черги 6.2,! "
+            "З  23:00 до 24:00,  черга 3.2 ‼️"
+        )
+
+        self.assertEqual(
+            set(self.scraper.extract_modifications(message)),
+            {
+                (6.2, "additional", "20:00-23:00"),
+                (3.2, "additional", "23:00-24:00"),
+            },
+        )
+
     def test_cancellation_does_not_create_additional_outage(self) -> None:
         cancellation = "скасовано відключення черги 1.1 - з 12:00 до 14:00"
         self.assertEqual(
