@@ -1386,6 +1386,11 @@ class PowercutScraper:
             rf"\s*[-–—]\s*з\s+({clock})\s+(?:по|до)\s+({clock})",
             re.IGNORECASE,
         )
+        range_first_continuation_pattern = re.compile(
+            rf"\s*[,;!]*\s*(?:з\s+)?({clock})\s+(?:по|до)\s+({clock})"
+            rf"\s*,?\s*{queue_word}\s*:?\s*({queue_list})",
+            re.IGNORECASE,
+        )
         for match in additional_pattern_3.finditer(message):
             start_time = match.group(1).zfill(5)
             end_time = match.group(2).zfill(5)
@@ -1405,6 +1410,21 @@ class PowercutScraper:
                     end_time = "24:00"
                 time_range = f"{start_time}-{end_time}"
                 for queue in self.extract_queue_numbers(continuation.group(1)):
+                    modifications.append((queue, "additional", time_range))
+                    self.logger.info(
+                        f"Found additional outage for queue {queue} from {time_range}"
+                    )
+                position = continuation.end()
+
+            while continuation := range_first_continuation_pattern.match(
+                message, position
+            ):
+                start_time = continuation.group(1).zfill(5)
+                end_time = continuation.group(2).zfill(5)
+                if end_time == "00:00" and start_time != "00:00":
+                    end_time = "24:00"
+                time_range = f"{start_time}-{end_time}"
+                for queue in self.extract_queue_numbers(continuation.group(3)):
                     modifications.append((queue, "additional", time_range))
                     self.logger.info(
                         f"Found additional outage for queue {queue} from {time_range}"
