@@ -93,6 +93,17 @@ class ExtractModificationsTest(unittest.TestCase):
         self.assertEqual(hours["19"], "second")
         self.assertEqual(hours["24"], "no")
 
+    def test_prolongation_with_participle_after_queue(self) -> None:
+        message = (
+            '📢 Повідомляємо про зміни в ГПВ 08 ГРУДНЯ, за розпорядженням '
+            'диспетчерського центру НЕК "Укренерго" '
+            "черга 2.2 подовжена до 22:00  ‼️"
+        )
+        self.assertEqual(
+            self.scraper.extract_modifications(message),
+            [(2.2, "prolong", "22:00")],
+        )
+
     def test_singular_correctly_spelled_early_start_is_not_duplicated(self) -> None:
         message = "з 18:30 додатково застосовується відключення черги 3.2"
         self.assertEqual(
