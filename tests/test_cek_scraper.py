@@ -70,6 +70,36 @@ class ExtractModificationsTest(unittest.TestCase):
             3.1: ["12:00-15:00"],
         })
 
+    def test_singular_early_start_with_misspelled_outage(self) -> None:
+        message = (
+            '📢 Повідомляємо про зміни в ГПВ 08 ГРУДНЯ, за розпорядженням '
+            'диспетчерського центру НЕК "Укренерго" з 18:30  додатково '
+            "застосовується відлючення черги 3.2 ‼️"
+        )
+        modifications = self.scraper.extract_modifications(message)
+        self.assertEqual(modifications, [(3.2, "early_start", "18:30")])
+        schedules = {"08.12.2026": {3.2: ["08:00-15:00", "22:00-24:00"]}}
+        self.scraper.apply_modifications(
+            schedules,
+            {"08.12.2026": {
+                queue: [f"MOD:{kind}:{time}"]
+                for queue, kind, time in modifications
+            }},
+        )
+        self.assertEqual(
+            schedules["08.12.2026"][3.2], ["08:00-15:00", "18:30-23:59"]
+        )
+        hours = self.scraper.create_hours_from_schedules(schedules["08.12.2026"][3.2])
+        self.assertEqual(hours["19"], "second")
+        self.assertEqual(hours["24"], "no")
+
+    def test_singular_correctly_spelled_early_start_is_not_duplicated(self) -> None:
+        message = "з 18:30 додатково застосовується відключення черги 3.2"
+        self.assertEqual(
+            self.scraper.extract_modifications(message),
+            [(3.2, "early_start", "18:30")],
+        )
+
     def test_additional_ranges_accept_conjunctions_in_both_lists(self) -> None:
         message = (
             "з 00:00 до 5:00 додатково застосовуються відлючення черги "
