@@ -1271,6 +1271,16 @@ class PowercutScraper:
                 modifications.append((queue, "prolong", time))
                 self.logger.info(f"Found prolongation for queue {queue} until {time}")
 
+        # Pattern for prolongation variant 4: "черга 2.2 подовжена до 22:00"
+        prolong_pattern_4 = re.compile(
+            r"(?:під)?(?:черг|груп)[аиуіоє]?\s+([\d.,\sіта]+?)\s+подовжен[аоі]\s+до\s+(\d{2}:\d{2})",
+            re.IGNORECASE,
+        )
+        for match in prolong_pattern_4.finditer(message):
+            for queue in self.extract_queue_numbers(match.group(1)):
+                modifications.append((queue, "prolong", match.group(2)))
+                self.logger.info(f"Found prolongation for queue {queue} until {match.group(2)}")
+
         # Pattern for prolongation variant 3: Continuation after comma ", підчерг 3.1 та 3.2 до 24:00"
         # This handles messages like: "подовжується відключення підчерг 1.2 та 2.2 до 22:00, підчерг 3.1 та 3.2 до 24:00"
         # where the second part doesn't repeat the verb
