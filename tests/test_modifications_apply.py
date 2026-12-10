@@ -138,3 +138,32 @@ class TestApplyModifications:
         with caplog.at_level("WARNING"):
             apply_modifications(schedules, {DATE: {2.1: ["MOD:early_start:10:40"]}}, LOGGER)
         assert "no existing schedule" in caplog.text
+
+
+class TestCancelBoundaries:
+    def test_ordinary_slot_ends_exclusively(self) -> None:
+        """Cancelling at 10:00 must not remove the 08:00-10:00 slot that just ended."""
+        slots = ["08:00-10:00", "18:00-20:00"]
+        result = modify_time_slots(slots, "cancel", "10:00", DATE, 1.1, LOGGER)
+        assert result == ["08:00-10:00"]
+
+    def test_slot_ending_at_midnight_still_counts_at_its_end(self) -> None:
+        slots = ["20:00-24:00"]
+        result = modify_time_slots(slots, "cancel", "23:59", DATE, 1.1, LOGGER)
+        assert result == []
+
+
+class TestCancelSameDay:
+    def test_cancel_posted_on_another_day_is_ignored(self) -> None:
+        posted = at("12:00", date="09.12.2026")  # the day before DATE
+        assert announcement_clock(DATE, posted, same_day_only=True) is None
+
+    def test_cancel_with_unknown_post_time_is_ignored(self) -> None:
+        assert announcement_clock(DATE, None, same_day_only=True) is None
+
+    def test_cancel_posted_on_the_day_keeps_its_clock(self) -> None:
+        assert announcement_clock(DATE, at("12:10"), same_day_only=True) == "12:10"
+
+    def test_prolong_posted_before_the_day_still_means_start_of_day(self) -> None:
+        posted = at("12:00", date="09.12.2026")
+        assert announcement_clock(DATE, posted) == "00:00"

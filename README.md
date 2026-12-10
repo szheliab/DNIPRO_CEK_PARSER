@@ -96,6 +96,15 @@ A message like "скасовано відключення черги 3.1" remove
 queue (the one in progress, otherwise the next one) from today's schedule. For other days
 nothing is changed.
 
+- Which slot is "current" is decided by the time the message was **posted**, not by the time
+  the scraper runs.
+- A cancellation only applies when it was posted on the day it refers to. A cancellation
+  posted on another day, or with an unknown post time, is ignored.
+- An ordinary slot ends exclusively: a cancellation posted at 10:00 does not remove the
+  `08:00-10:00` slot, but the next one. Slots ending at midnight still count at their end.
+- Several queues may be listed with commas or "та"/"і" (for example "черги 1.1 та 1.2").
+- Modifications of the same outage are replayed in the order the messages were posted.
+
 ## Weekly history squash
 
 Schedule PNGs are committed every few minutes, so the repository grows quickly.

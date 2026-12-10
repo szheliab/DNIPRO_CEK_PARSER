@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from cek_parser import document
+from cek_parser.constants import KYIV_TZ
 from cek_parser.images import data as image_data
 from cek_parser.images.config import AVAILABLE_COLOR, OUTAGE_COLOR, POSSIBLE_COLOR
 from cek_parser.images.full import generate_full_images, plan_image_jobs, render_full_schedule
@@ -21,7 +22,13 @@ TODAY = kyiv_today()
 
 
 def day_key(offset: int) -> str:
-    return str(int(TODAY.timestamp()) + offset * 86400)
+    """Kyiv midnight of the calendar day ``offset`` days from today.
+
+    Built from the calendar date, not by adding 86 400 s: on a DST switch day that
+    sum lands an hour off midnight (on the wrong day's key).
+    """
+    target = datetime.combine(TODAY.date() + timedelta(days=offset), time(0), tzinfo=KYIV_TZ)
+    return str(int(target.timestamp()))
 
 
 def make_document(days: int = 2) -> dict:  # type: ignore[type-arg]

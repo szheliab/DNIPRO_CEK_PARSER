@@ -17,7 +17,9 @@ ANNOUNCED_AT = "@"
 """Separates a prolongation's new end from the time it was announced: ``13:00@11:50``."""
 
 
-def announcement_clock(date: str, posted: datetime | None) -> str | None:
+def announcement_clock(
+    date: str, posted: datetime | None, *, same_day_only: bool = False
+) -> str | None:
     """Clock time (``HH:MM``) on ``date`` at which a modification was announced.
 
     The slot to cancel or prolong is chosen relative to the message, not to the moment
@@ -25,10 +27,16 @@ def announcement_clock(date: str, posted: datetime | None) -> str | None:
     drifts to later slots as the day goes on). A message posted before ``date``
     refers to the start of the day; one posted after ``date`` is ignored (``None``).
     Unknown post time counts as the start of the day.
+
+    With ``same_day_only`` (used for cancellations) only a message posted on ``date``
+    itself counts: a cancellation posted on another day, or with an unknown post time,
+    returns ``None`` so it cannot remove an outage of a day it was not announced for.
     """
+    schedule_day = datetime.strptime(date, DATE_FORMAT).date()
+    if same_day_only and (posted is None or posted.astimezone(KYIV_TZ).date() != schedule_day):
+        return None
     if posted is None:
         return "00:00"
-    schedule_day = datetime.strptime(date, DATE_FORMAT).date()
     posted_day = posted.astimezone(KYIV_TZ).date()
     if posted_day < schedule_day:
         return "00:00"
@@ -38,14 +46,19 @@ def announcement_clock(date: str, posted: datetime | None) -> str | None:
 
 
 def _find_current_slot(time_slots: list[str], date: str, clock_str: str) -> int | None:
-    """Index of the slot that is ongoing at ``clock_str`` or - failing that - starts next."""
+    """Index of the slot that is ongoing at ``clock_str`` or - failing that - starts next.
+
+    An ordinary slot ends exclusively: at 10:00 the ``08:00-10:00`` slot is over. A slot
+    running to the end of the day (``...-24:00`` / ``...-23:59``) still counts at its end.
+    """
     clock = parse_slot_time(date, clock_str)
     upcoming: tuple[datetime, int] | None = None
     for idx, slot in enumerate(time_slots):
         start_str, end_str = slot.split("-")
         start = parse_slot_time(date, start_str)
+        ends_at_midnight = end_str in ("23:59", "24:00")
         end = parse_slot_time(date, "23:59" if end_str == "24:00" else end_str)
-        if start <= clock <= end:
+        if start <= clock and (clock < end or (ends_at_midnight and clock == end)):
             return idx
         if start > clock and (upcoming is None or start < upcoming[0]):
             upcoming = (start, idx)

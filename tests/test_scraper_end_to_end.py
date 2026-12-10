@@ -157,3 +157,25 @@ class TestDateKeys:
         )
         assert list(schedules) == [today_key()]
         assert schedules[today_key()][2.1] == ["03:00-04:00", "07:00-10:00"]
+
+
+class TestModificationOrder:
+    def test_modifications_are_replayed_in_posting_order(self) -> None:
+        """Prolong (09:50) then cancel (10:30): the cancel hits the prolonged morning slot.
+
+        Replaying cancellations before prolongations (alphabetical order) would remove the
+        evening slot instead.
+        """
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        base = full_schedule_text(label, "00:00-01:00").replace(
+            "🔹 Черга 2.1\n00:00-01:00", "🔹 Черга 2.1\n08:00-10:00\n18:00-20:00"
+        )
+        prolong = f"На {label} до 11:00 подовжено відключення черги 2.1"
+        cancel = f"На {label} скасовано відключення черги 2.1"
+        _, schedules = scrape(
+            message_widget(base, today - timedelta(hours=2)),
+            message_widget(prolong, today.replace(hour=9, minute=50)),
+            message_widget(cancel, today.replace(hour=10, minute=30)),
+        )
+        assert schedules[today_key()][2.1] == ["18:00-20:00"]

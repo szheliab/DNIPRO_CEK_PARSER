@@ -78,7 +78,9 @@ _RANGE_FIRST_CONTINUATION_PATTERN = re.compile(
 )
 
 _CANCEL_PATTERN = re.compile(
-    r"скасован[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+([\d.,\s]+)",
+    # Queue list may join numbers with commas, spaces or the conjunctions "та" / "і"
+    r"скасован[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+"
+    r"((?:[\d.,\s]|\b(?:та|і)\b)+)",
     re.IGNORECASE,
 )
 

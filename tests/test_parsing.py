@@ -108,3 +108,20 @@ class TestExtractAllSchedules:
 
     def test_no_schedule(self) -> None:
         assert extract_all_schedules("просто текст") == {}
+
+
+class TestCancelQueueLists:
+    @pytest.mark.parametrize(
+        ("text", "queues"),
+        [
+            ("скасовано відключення черги 3.1", [3.1]),
+            ("скасовано відключення черг 1.1 та 1.2", [1.1, 1.2]),
+            ("скасовано відключення черг 1.1, 1.2 і 2.1", [1.1, 1.2, 2.1]),
+        ],
+    )
+    def test_cancel_captures_all_queues(self, text: str, queues: list[float]) -> None:
+        from cek_parser.parsing.modifications import extract_modifications
+
+        mods = extract_modifications(text, LOGGER)
+        found = [queue for queue, mod_type, _ in mods if mod_type == "cancel"]
+        assert found == queues

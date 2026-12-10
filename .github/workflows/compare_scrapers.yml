@@ -43,7 +43,9 @@ jobs:
       - name: Checkout candidate
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.candidate || github.ref_name }}
+          # Scheduled runs have no input and their ref is main, so fall back to the PR branch
+          # explicitly; a push to the PR branch uses that branch.
+          ref: ${{ inputs.candidate || (github.event_name == 'push' && github.ref_name) || 'refactor/modular' }}
           path: candidate
           persist-credentials: false
 

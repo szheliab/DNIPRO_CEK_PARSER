@@ -297,28 +297,40 @@ class PowercutScraper:
     ) -> dict[str, dict[float, list[str]]]:
         """Keep only modifications posted AFTER the base schedule of their date.
 
-        Result: ``{date: {queue: ["MOD:<type>:<time>", ...]}}`` (sorted, de-duplicated).
+        Result: ``{date: {queue: ["MOD:<type>:<time>", ...]}}``, each queue's list in the
+        order the messages were posted (de-duplicated). Order matters: a cancellation and a
+        prolongation of the same outage only give the right result when replayed in order.
         """
         result: dict[str, dict[float, list[str]]] = {}
         for date, mod_list in modifications_by_date.items():
             base_timestamp = base_timestamps.get(date, 0)
-            collected: dict[float, set[str]] = {}
+            collected: dict[float, list[str]] = {}
             filtered = applied = 0
-            for queue_num, mod_type, mod_time, msg_timestamp in mod_list:
+            # Stable sort: modifications from the same message keep their order
+            for queue_num, mod_type, mod_time, msg_timestamp in sorted(
+                mod_list, key=lambda mod: mod[3]
+            ):
                 if mod_type in ("cancel", "prolong"):
                     # The affected slot depends on when the message was posted
                     posted = (
                         datetime.fromtimestamp(msg_timestamp, tz=KYIV_TZ) if msg_timestamp else None
                     )
-                    announced = announcement_clock(date, posted)
+                    announced = announcement_clock(date, posted, same_day_only=mod_type == "cancel")
                     if announced is None:
+                        self.logger.debug(
+                            f"Ignoring {mod_type} for queue {queue_num} on {date}: "
+                            "not posted on that day"
+                        )
                         continue
                     if mod_type == "cancel":
                         mod_time = announced
                     else:
                         mod_time = f"{mod_time}{ANNOUNCED_AT}{announced}"
                 if msg_timestamp > base_timestamp:
-                    collected.setdefault(queue_num, set()).add(f"MOD:{mod_type}:{mod_time}")
+                    entry = f"MOD:{mod_type}:{mod_time}"
+                    queue_mods = collected.setdefault(queue_num, [])
+                    if entry not in queue_mods:
+                        queue_mods.append(entry)
                     applied += 1
                 else:
                     filtered += 1
@@ -332,5 +344,5 @@ class PowercutScraper:
                     f"Filtered {filtered} outdated modification(s) for {date}, "
                     f"applied {applied} newer modification(s)"
                 )
-            result[date] = {q: sorted(mods) for q, mods in collected.items()}
+            result[date] = collected
         return result
