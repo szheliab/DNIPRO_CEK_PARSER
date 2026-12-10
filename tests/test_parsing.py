@@ -23,7 +23,7 @@ class TestExtractDate:
         today = kyiv_today()
         text = f"Графік на {ukrainian_date(today)}"
         assert dates.extract_date(text, today.year, LOGGER) == (
-            f"{today.day}.{today.month:02d}.{today.year}"
+            f"{today.day:02d}.{today.month:02d}.{today.year}"
         )
 
     def test_unknown_month_is_ignored(self) -> None:
@@ -32,9 +32,9 @@ class TestExtractDate:
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
-            ("5 січня", "5.01.2027"),  # January seen in December -> next year
+            ("5 січня", "05.01.2027"),  # January seen in December -> next year
             ("10 грудня", "10.12.2026"),
-            ("1 листопада", "1.11.2027"),  # any month before the current one rolls over
+            ("1 листопада", "01.11.2027"),  # any month before the current one rolls over
         ],
     )
     def test_month_before_current_rolls_over_to_next_year(

@@ -128,3 +128,32 @@ class TestCancellation:
         )
         assert schedules[today_key()][3.1] == ["22:00-23:00"]
         assert schedules[today_key()][3.2] == ["00:00-01:00"]
+
+
+class TestProlongation:
+    def test_prolong_extends_the_slot_in_progress_when_posted(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        base = full_schedule_text(label, "00:00-01:00").replace(
+            "🔹 Черга 2.1\n00:00-01:00", "🔹 Черга 2.1\n00:00-01:00\n22:00-23:00"
+        )
+        prolong = f"На {label} до 02:00 подовжено відключення черги 2.1"
+        _, schedules = scrape(
+            message_widget(base, today - timedelta(hours=2)),
+            message_widget(prolong, today.replace(hour=0, minute=40)),
+        )
+        assert schedules[today_key()][2.1] == ["00:00-02:00", "22:00-23:00"]
+
+
+class TestDateKeys:
+    def test_text_date_and_post_date_name_the_same_day(self) -> None:
+        """A dateless modification joins the base schedule whose date came from its text."""
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        extra = "з 03:00 до 04:00 додатково застосовується відключення черги 2.1"
+        _, schedules = scrape(
+            message_widget(full_schedule_text(label), today.replace(hour=0, minute=5)),
+            message_widget(extra, today.replace(hour=0, minute=10)),
+        )
+        assert list(schedules) == [today_key()]
+        assert schedules[today_key()][2.1] == ["03:00-04:00", "07:00-10:00"]

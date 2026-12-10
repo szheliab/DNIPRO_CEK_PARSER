@@ -8,8 +8,8 @@ import pytest
 
 from cek_parser.constants import KYIV_TZ
 from cek_parser.modifications_apply import (
+    announcement_clock,
     apply_modifications,
-    cancel_reference_clock,
     modify_time_slots,
 )
 
@@ -54,22 +54,22 @@ class TestCancel:
         assert schedules[DATE][2.1] == ["12:00-16:00"]
 
 
-class TestCancelReferenceClock:
+class TestAnnouncementClock:
     def test_posted_on_the_day(self) -> None:
-        assert cancel_reference_clock(DATE, at("12:10")) == "12:10"
+        assert announcement_clock(DATE, at("12:10")) == "12:10"
 
     def test_posted_the_day_before_means_start_of_day(self) -> None:
-        assert cancel_reference_clock(DATE, at("22:00", "09.12.2026")) == "00:00"
+        assert announcement_clock(DATE, at("22:00", "09.12.2026")) == "00:00"
 
     def test_unpadded_date_key(self) -> None:
         posted = at("12:10", "05.12.2026")
-        assert cancel_reference_clock("5.12.2026", posted) == "12:10"
+        assert announcement_clock("5.12.2026", posted) == "12:10"
 
     def test_posted_after_the_day_is_ignored(self) -> None:
-        assert cancel_reference_clock(DATE, at("01:00", "11.12.2026")) is None
+        assert announcement_clock(DATE, at("01:00", "11.12.2026")) is None
 
     def test_unknown_post_time(self) -> None:
-        assert cancel_reference_clock(DATE, None) == "00:00"
+        assert announcement_clock(DATE, None) == "00:00"
 
 
 class TestProlongAndEarlyStart:
@@ -88,6 +88,31 @@ class TestProlongAndEarlyStart:
         slots = ["08:00-10:00", "14:00-16:00"]
         result = modify_time_slots(slots, "prolong", "11:00", DATE, 2.1, LOGGER, now=at("10:30"))
         assert result == ["08:00-11:00", "14:00-16:00"]
+
+    def test_announced_prolong_ignores_the_run_time(self) -> None:
+        """Posted at 11:50 during 08:00-12:00: that slot is extended, whenever we run."""
+        slots = ["08:00-12:00", "18:00-20:00"]
+        for now in (at("12:00"), at("15:00"), at("21:00")):
+            result = modify_time_slots(slots, "prolong", "13:00@11:50", DATE, 2.1, LOGGER, now=now)
+            assert result == ["08:00-13:00", "18:00-20:00"]
+
+    def test_fallback_never_creates_an_inverted_slot(self) -> None:
+        """Old behaviour turned 20:00-24:00 into 20:00-18:00."""
+        slots = ["11:30-14:00", "20:00-23:59"]
+        result = modify_time_slots(slots, "prolong", "18:00@17:00", DATE, 6.1, LOGGER)
+        assert result == ["11:30-18:00", "20:00-23:59"]
+
+    def test_prolong_before_every_slot_is_ignored(self, caplog: pytest.LogCaptureFixture) -> None:
+        slots = ["20:00-22:00"]
+        with caplog.at_level("WARNING"):
+            result = modify_time_slots(slots, "prolong", "10:00@09:00", DATE, 6.1, LOGGER)
+        assert result == slots
+        assert "Cannot apply prolongation" in caplog.text
+
+    def test_announced_prolong_extends_slot_that_just_ended(self) -> None:
+        slots = ["08:00-12:00", "18:00-20:00"]
+        result = modify_time_slots(slots, "prolong", "14:00@12:30", DATE, 2.1, LOGGER)
+        assert result == ["08:00-14:00", "18:00-20:00"]
 
     def test_early_start_moves_nearest_upcoming_slot(self) -> None:
         slots = ["08:00-10:00", "14:00-16:00"]

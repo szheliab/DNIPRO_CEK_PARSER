@@ -13,11 +13,16 @@ from .types import DaySchedules
 Schedules = DaySchedules
 
 
-def cancel_reference_clock(date: str, posted: datetime | None) -> str | None:
-    """Clock time (``HH:MM``) on ``date`` at which a cancellation was announced.
+ANNOUNCED_AT = "@"
+"""Separates a prolongation's new end from the time it was announced: ``13:00@11:50``."""
 
-    The slot to cancel is chosen relative to the message, not to the moment the scraper
-    runs (it re-reads the channel every few minutes). A message posted before ``date``
+
+def announcement_clock(date: str, posted: datetime | None) -> str | None:
+    """Clock time (``HH:MM``) on ``date`` at which a modification was announced.
+
+    The slot to cancel or prolong is chosen relative to the message, not to the moment
+    the scraper runs (it re-reads the channel every few minutes, so a run-time choice
+    drifts to later slots as the day goes on). A message posted before ``date``
     refers to the start of the day; one posted after ``date`` is ignored (``None``).
     Unknown post time counts as the start of the day.
     """
@@ -59,8 +64,10 @@ def modify_time_slots(
     """Return ``time_slots`` changed by a ``prolong``, ``early_start`` or ``cancel``.
 
     ``mod_time`` is the new end (prolong), the new start (early_start) or, for cancel,
-    the clock time the cancellation was announced (see ``cancel_reference_clock``).
-    ``now`` (Kyiv time, default: current time) decides which slot a prolongation extends.
+    the clock time the cancellation was announced (see ``announcement_clock``).
+    A prolongation may carry its announcement time as ``"13:00@11:50"``; it then extends
+    the slot in progress (or ended within 2 h) at that time. Without it, ``now`` (Kyiv
+    time, default: current time) is used.
     """
     if not time_slots:
         if mod_type == "early_start":
@@ -74,6 +81,9 @@ def modify_time_slots(
     queue_str = f" for queue {queue_num}" if queue_num else ""
 
     if mod_type == "prolong":
+        if ANNOUNCED_AT in mod_time:
+            mod_time, announced = mod_time.split(ANNOUNCED_AT, 1)
+            current_time = parse_slot_time(date, announced)
         # Find which slot to prolong
         # Strategy: the slot that is ongoing or the one that ended most recently
         slot_to_modify = None
@@ -96,17 +106,30 @@ def modify_time_slots(
                 logger.warning(f"Failed to parse time slot '{slot}' for date '{date}': {e}")
                 continue
 
-        # If no specific slot found, extend the last one (default behavior)
-        # This fallback is used when no slot is currently ongoing or recently ended
+        # A prolongation can only extend a slot that starts before the new end
+        new_end = parse_slot_time(date, "23:59" if mod_time == "24:00" else mod_time)
+
+        def starts_before_new_end(idx: int) -> bool:
+            return parse_slot_time(date, time_slots[idx].split("-")[0]) < new_end
+
+        if slot_to_modify is not None and not starts_before_new_end(slot_to_modify):
+            slot_to_modify = None
+
+        # Fallback (no suitable slot in progress or recently ended): the latest slot that
+        # starts before the new end
         if slot_to_modify is None:
+            candidates = [i for i in range(len(time_slots)) if starts_before_new_end(i)]
+            if not candidates:
+                logger.warning(
+                    f"Cannot apply prolongation to {mod_time}{queue_str} on {date}: "
+                    "no slot starts before that time"
+                )
+                return time_slots
+            slot_to_modify = candidates[-1]
             logger.info(
                 f"Prolong fallback: No ongoing or recent slot found{queue_str}. "
-                f"Extending last slot to {mod_time} as fallback."
+                f"Extending slot {time_slots[slot_to_modify]} to {mod_time}."
             )
-            if len(time_slots) == 0:
-                logger.error(f"Cannot apply prolongation{queue_str}: no time slots available")
-                return time_slots  # Return unmodified
-            slot_to_modify = len(time_slots) - 1
 
         # Modify the identified slot
         modified = time_slots.copy()

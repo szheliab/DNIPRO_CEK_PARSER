@@ -15,6 +15,8 @@ _DATE_PATTERN = re.compile(r"(\d{1,2})(?:-го)?\s([а-яА-ЯіІїЇєЄґҐ]+
 def extract_date(message: str, current_year: int, logger: logging.Logger) -> str | None:
     """Return the first ``"<day> <month name>"`` date as ``DD.MM.YYYY`` (or ``None``).
 
+    The day is zero-padded (``"5 грудня"`` -> ``"05.12.2026"``).
+
     Handles year rollover: a month before the current one (e.g. "01 січня" in
     December) is interpreted as next year.
     """
@@ -35,4 +37,5 @@ def extract_date(message: str, current_year: int, logger: logging.Logger) -> str
             f"Year rollover detected: {day}.{month} interpreted as {year} "
             f"(current month: {current_month})"
         )
-    return f"{day}.{month}.{year}"
+    # Zero-padded like dates taken from the post time, so both name the same day
+    return f"{int(day):02d}.{month}.{year}"
