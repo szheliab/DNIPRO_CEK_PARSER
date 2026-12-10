@@ -60,3 +60,12 @@ def test_update_workflow_still_runs_the_entry_scripts() -> None:
         "python src/gener_im_1_G.py",
     ):
         assert command in text
+
+
+def test_comparison_is_hourly_and_read_only() -> None:
+    workflow = load("compare_scrapers.yml")
+    assert workflow["on"]["schedule"] == [{"cron": "17 * * * *"}]
+    assert workflow["permissions"] == {"contents": "read"}
+    text = (WORKFLOWS / "compare_scrapers.yml").read_text(encoding="utf-8")
+    assert "scripts/compare_scrapers.py" in text
+    assert "git push" not in text

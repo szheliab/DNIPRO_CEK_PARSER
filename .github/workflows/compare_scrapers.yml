@@ -1,0 +1,77 @@
+name: Compare scraper with main
+
+# Hourly check that the scraper on a candidate branch still produces the same schedules as
+# the scraper on main, against the live channel. Read-only: it never writes to the repo.
+#
+# GitHub runs scheduled workflows only from the default branch, so the schedule starts
+# working after this file is merged. Until then, run it by hand from the Actions tab
+# (workflow_dispatch) or with: gh workflow run compare_scrapers.yml -f candidate=<branch>
+
+on:
+  schedule:
+    - cron: '17 * * * *'   # hourly, off the top of the hour
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'Branch to test against main'
+        required: false
+        default: 'refactor/modular'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compare-scrapers
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout main (baseline)
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          path: baseline
+          persist-credentials: false
+
+      - name: Checkout candidate
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.candidate || 'refactor/modular' }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        working-directory: candidate
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Compare scrapers
+        id: compare
+        working-directory: candidate
+        run: |
+          set +e
+          python scripts/compare_scrapers.py \
+            --baseline "$GITHUB_WORKSPACE/baseline" \
+            --candidate "$GITHUB_WORKSPACE/candidate" \
+            --report "$RUNNER_TEMP/compare_report.txt"
+          status=$?
+          cat "$RUNNER_TEMP/compare_report.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compare-report
+          path: ${{ runner.temp }}/compare_report.txt
+          retention-days: 14
