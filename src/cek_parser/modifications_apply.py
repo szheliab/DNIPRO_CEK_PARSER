@@ -211,43 +211,49 @@ def modify_time_slots(
     return combine_time_slots(date, modified)
 
 
+def apply_modification(
+    day: dict[float, list[str]],
+    date: str,
+    queue_num: float,
+    mod: str,
+    logger: logging.Logger,
+) -> None:
+    """Apply one ``MOD:<type>:<data>`` modification to the schedule ``day`` in place."""
+    parts = mod.split(":", 2)  # "MOD:prolong:13:00" -> 3 parts
+    if len(parts) < 3:
+        return
+    mod_type, mod_data = parts[1], parts[2]
+
+    if mod_type == "additional":
+        # A new outage slot (data is "HH:MM-HH:MM")
+        day.setdefault(queue_num, []).append(mod_data)
+        day[queue_num] = combine_time_slots(date, day[queue_num])
+        logger.info(f"Added additional outage {mod_data} to queue {queue_num} on {date}")
+    elif queue_num in day:
+        modified = modify_time_slots(day[queue_num], mod_type, mod_data, date, queue_num, logger)
+        day[queue_num] = modified
+        logger.info(f"Applied {mod_type} modification to queue {queue_num} on {date}: {modified}")
+    elif mod_type == "early_start":
+        logger.warning(
+            f"Cannot apply early start for queue {queue_num} on {date}: no existing schedule"
+        )
+
+
 def apply_modifications(
     schedules: Schedules,
     modifications: dict[str, dict[float, list[str]]],
     logger: logging.Logger,
 ) -> None:
-    """Apply ``MOD:<type>:<data>`` modifications to ``schedules`` in place."""
-    for date, queue_mods in modifications.items():
-        if date not in schedules:
-            schedules[date] = {}
+    """Apply ``MOD:<type>:<data>`` modifications to ``schedules`` in place.
 
+    A day that has no schedule yet is created only when a modification actually adds
+    outage data to it (an ``additional`` slot). Ignored or non-additive modifications
+    must not create an empty day, which would be published as "no outages" for every queue.
+    """
+    for date, queue_mods in modifications.items():
+        day = schedules.get(date, {})
         for queue_num, mod_list in queue_mods.items():
             for mod in mod_list:
-                parts = mod.split(":", 2)  # "MOD:prolong:13:00" -> 3 parts
-                if len(parts) < 3:
-                    continue
-                mod_type, mod_data = parts[1], parts[2]
-
-                if mod_type == "additional":
-                    # A new outage slot (data is "HH:MM-HH:MM")
-                    schedules[date].setdefault(queue_num, []).append(mod_data)
-                    schedules[date][queue_num] = combine_time_slots(
-                        date, schedules[date][queue_num]
-                    )
-                    logger.info(
-                        f"Added additional outage {mod_data} to queue {queue_num} on {date}"
-                    )
-                elif queue_num in schedules[date]:
-                    modified = modify_time_slots(
-                        schedules[date][queue_num], mod_type, mod_data, date, queue_num, logger
-                    )
-                    schedules[date][queue_num] = modified
-                    logger.info(
-                        f"Applied {mod_type} modification to queue {queue_num} "
-                        f"on {date}: {modified}"
-                    )
-                elif mod_type == "early_start":
-                    logger.warning(
-                        f"Cannot apply early start for queue {queue_num} "
-                        f"on {date}: no existing schedule"
-                    )
+                apply_modification(day, date, queue_num, mod, logger)
+        if day and date not in schedules:
+            schedules[date] = day

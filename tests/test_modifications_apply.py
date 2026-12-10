@@ -167,3 +167,16 @@ class TestCancelSameDay:
     def test_prolong_posted_before_the_day_still_means_start_of_day(self) -> None:
         posted = at("12:00", date="09.12.2026")
         assert announcement_clock(DATE, posted) == "00:00"
+
+
+class TestNoPhantomDays:
+    def test_ignored_modifications_do_not_create_a_day(self) -> None:
+        schedules: dict = {}  # type: ignore[type-arg]
+        mods = {DATE: {1.1: ["MOD:cancel:10:00", "MOD:prolong:13:00@10:00"]}}
+        apply_modifications(schedules, mods, LOGGER)
+        assert DATE not in schedules
+
+    def test_additional_outage_creates_the_day(self) -> None:
+        schedules: dict = {}  # type: ignore[type-arg]
+        apply_modifications(schedules, {DATE: {1.1: ["MOD:additional:10:00-12:00"]}}, LOGGER)
+        assert schedules[DATE] == {1.1: ["10:00-12:00"]}

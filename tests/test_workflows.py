@@ -62,9 +62,9 @@ def test_update_workflow_still_runs_the_entry_scripts() -> None:
         assert command in text
 
 
-def test_comparison_is_hourly_and_read_only() -> None:
+def test_comparison_is_not_scheduled_and_read_only() -> None:
     workflow = load("compare_scrapers.yml")
-    assert workflow["on"]["schedule"] == [{"cron": "17 * * * *"}]
+    assert "schedule" not in workflow["on"]
     assert workflow["permissions"] == {"contents": "read"}
     text = (WORKFLOWS / "compare_scrapers.yml").read_text(encoding="utf-8")
     assert "scripts/compare_scrapers.py" in text
@@ -84,10 +84,3 @@ def test_manual_squash_never_targets_another_branch() -> None:
     squash = _step(workflow, "squash", "Squash history into a single commit")
     assert squash["env"]["BRANCH"] == "${{ github.event.repository.default_branch }}"
     assert "GITHUB_REF_NAME" not in squash["run"]
-
-
-def test_scheduled_comparison_uses_the_candidate_branch() -> None:
-    """On a schedule github.ref_name is main, which would compare main with itself."""
-    workflow = load("compare_scrapers.yml")
-    ref = _step(workflow, "compare", "Checkout candidate")["with"]["ref"]
-    assert "refactor/modular" in ref

@@ -1,18 +1,16 @@
 name: Compare scraper with main
 
-# Hourly check that the scraper on a candidate branch still produces the same schedules as
-# the scraper on main, against the live channel. Read-only: it never writes to the repo.
+# Pre-merge check that the scraper on a candidate branch still produces the same schedules
+# as the scraper on main, against the live channel. Read-only: it never writes to the repo.
 #
-# GitHub runs scheduled and manual (workflow_dispatch) runs only from the default branch, so
-# the hourly schedule starts after this file is merged. Until then the job runs on every
-# push to refactor/modular (the push trigger below), which is enough to check the PR.
+# Not scheduled on purpose: a schedule would have to keep pointing at a PR branch, which
+# breaks once the branch is deleted (and keeping it would keep the pre-squash history
+# reachable). It runs on every push to the PR branch and can be started by hand
+# (workflow_dispatch works only from the default branch).
 
 on:
-  # Runs on every push to the PR branch, so it can be checked before the merge.
   push:
     branches: [refactor/modular]
-  schedule:
-    - cron: '17 * * * *'   # hourly, off the top of the hour
   workflow_dispatch:
     inputs:
       candidate:
@@ -43,9 +41,8 @@ jobs:
       - name: Checkout candidate
         uses: actions/checkout@v6
         with:
-          # Scheduled runs have no input and their ref is main, so fall back to the PR branch
-          # explicitly; a push to the PR branch uses that branch.
-          ref: ${{ inputs.candidate || (github.event_name == 'push' && github.ref_name) || 'refactor/modular' }}
+          # A push uses the pushed branch; a manual run uses the input.
+          ref: ${{ inputs.candidate || github.ref_name }}
           path: candidate
           persist-credentials: false
 

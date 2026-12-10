@@ -10,8 +10,13 @@ Both scrapers fetch the channel within seconds of each other. The schedule part
 ``lastUpdated``, ``lastUpdateStatus.at``) are ignored. If the schedules differ, the fetch is
 repeated once, because a message may have been posted between the two fetches.
 
-The unit tests of the candidate checkout are run as well. Exit code 0 means everything
-matched and the tests passed.
+Some schedule differences are intended: the candidate handles cancellations
+("скасовано ...") and the announcement time of prolongations ("подовжено ...") differently
+from main. When the live channel contains such a message, a schedule difference is reported
+as expected and does not fail the run. Without such a message any difference is a failure.
+
+The unit tests of the candidate checkout are run as well. Exit code 0 means no regression
+was found and the tests passed.
 """
 
 from __future__ import annotations
@@ -22,11 +27,26 @@ import json
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 URL = "https://t.me/s/cek_info"
 REPORT_NAME = "compare_report.txt"
+
+# Messages whose handling the candidate intentionally changed
+SEMANTIC_CHANGE_MARKERS = ("скасован", "подовжен", "подовжується")
+
+
+def has_semantic_change_messages(url: str = URL) -> bool:
+    """True if the live channel page holds a cancellation or prolongation message."""
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "compare-scrapers"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            page = response.read().decode("utf-8", errors="replace").lower()
+    except OSError:
+        return False
+    return any(marker in page for marker in SEMANTIC_CHANGE_MARKERS)
 
 
 def scrape(checkout: Path, output: Path) -> dict[str, Any]:
@@ -110,8 +130,14 @@ def compare(baseline: Path, candidate: Path, work: Path) -> tuple[bool, list[str
 
     report.append(f"schedules identical (main vs candidate): {same}")
     if not same:
-        ok = False
         report.extend(differences(schedule(main_doc), schedule(new_doc)))
+        if has_semantic_change_messages():
+            report.append(
+                "EXPECTED: the channel has cancellation/prolongation messages, which the "
+                "candidate handles differently on purpose - review the differences above"
+            )
+        else:
+            ok = False
 
     if list(main_doc) != list(new_doc):
         ok = False

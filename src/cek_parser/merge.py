@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Sequence
 from datetime import datetime
+from typing import NamedTuple
 
 from .constants import DATETIME_FORMAT, FULL_SCHEDULE_THRESHOLD, KYIV_TZ
 from .types import ParsedMessage
 
 Schedules = dict[float, list[str]]
 Message = ParsedMessage
+
+
+class Operation(NamedTuple):
+    """A change posted in a message (cancellation, prolongation, ...) to replay in order."""
+
+    timestamp: float
+    queue: float
+    entry: str
+    """Encoded change (``MOD:<type>:<value>``); also what makes two operations identical."""
+    apply: Callable[[Schedules], None]
 
 
 def _trim_slots(
@@ -78,14 +90,73 @@ def _apply_partial_update(
             merged[queue_num] = update_slots
 
 
+def replay(
+    schedules: Schedules,
+    base_timestamp: float,
+    partial_updates: Sequence[Message],
+    operations: Sequence[Operation],
+    date: str,
+    logger: logging.Logger,
+) -> None:
+    """Apply partial updates and operations posted after the base, in posting order.
+
+    An operation identical to the previous one for the same queue is skipped (the same
+    announcement seen twice). A repeat separated by another operation or a partial update
+    is a new announcement and is applied.
+    """
+    last_entry: dict[float, str] = {}
+
+    def partial_action(partial: Message) -> Callable[[], None]:
+        def action() -> None:
+            last_entry.clear()
+            _apply_partial_update(schedules, partial, date, logger)
+
+        return action
+
+    def operation_action(operation: Operation) -> Callable[[], None]:
+        def action() -> None:
+            if last_entry.get(operation.queue) == operation.entry:
+                return
+            last_entry[operation.queue] = operation.entry
+            operation.apply(schedules)
+
+        return action
+
+    # (timestamp, kind, action); the sort is stable and puts a partial update before an
+    # operation of the same timestamp.
+    timeline: list[tuple[float, int, Callable[[], None]]] = [
+        (partial["timestamp"], 0, partial_action(partial))
+        for partial in partial_updates
+        if partial["timestamp"] > base_timestamp
+    ]
+    timeline.extend(
+        (operation.timestamp, 1, operation_action(operation))
+        for operation in operations
+        if operation.timestamp > base_timestamp
+    )
+    skipped = sum(1 for operation in operations if operation.timestamp <= base_timestamp)
+    if skipped:
+        logger.info(f"Filtered {skipped} outdated modification(s) for {date}")
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    for _, _, action in timeline:
+        action()
+
+
 def select_day_schedule(
-    date: str, messages: list[Message], logger: logging.Logger
+    date: str,
+    messages: list[Message],
+    logger: logging.Logger,
+    operations: Sequence[Operation] = (),
 ) -> tuple[Message, str] | None:
     """Pick the message (or base + partial updates) describing ``date``.
 
     Strategy: the latest FULL message is the base; PARTIAL updates posted after it
     are merged on top (oldest first). Without a full message the latest message is
     used as is.
+
+    ``operations`` (cancellations, prolongations, ...) posted after the base are replayed
+    together with the partial updates in posting order, so a later replacement schedule
+    is not undone by an older cancellation.
 
     Returns:
         ``(message_with_timestamp_and_schedules, description)`` or ``None``.
@@ -117,13 +188,16 @@ def select_day_schedule(
     if base is not None:
         merged: Schedules = {q: slots.copy() for q, slots in base["schedules"].items()}
         partial_updates.reverse()  # oldest first
-        for partial in partial_updates:
-            if partial["timestamp"] > base["timestamp"]:
-                _apply_partial_update(merged, partial, date, logger)
+        replay(merged, base["timestamp"], partial_updates, operations, date, logger)
         selected: Message = {"timestamp": base["timestamp"], "schedules": merged}
         description = f"base schedule with {len(partial_updates)} partial update(s)"
         return selected, description
 
     if messages:
-        return messages[-1], "fallback message"
+        last = messages[-1]
+        if not operations:
+            return last, "fallback message"
+        schedules: Schedules = {q: slots.copy() for q, slots in last["schedules"].items()}
+        replay(schedules, last["timestamp"], (), operations, date, logger)
+        return {**last, "schedules": schedules}, "fallback message"
     return None

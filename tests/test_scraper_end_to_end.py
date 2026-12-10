@@ -179,3 +179,17 @@ class TestModificationOrder:
             message_widget(cancel, today.replace(hour=10, minute=30)),
         )
         assert schedules[today_key()][2.1] == ["18:00-20:00"]
+
+
+class TestPhantomDays:
+    def test_cancellation_posted_today_for_tomorrow_creates_no_day(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        tomorrow_label = ukrainian_date(today + timedelta(days=1))
+        base = full_schedule_text(label, "00:00-01:00")
+        cancel = f"На {tomorrow_label} скасовано відключення черги 3.1"
+        _, schedules = scrape(
+            message_widget(base, today - timedelta(hours=2)),
+            message_widget(cancel, today.replace(hour=10)),
+        )
+        assert set(schedules) == {today_key()}

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from cek_parser.merge import _trim_slots, select_day_schedule
+from cek_parser.merge import Operation, _trim_slots, select_day_schedule
+from cek_parser.modifications_apply import apply_modification
 
 from .helpers import LOGGER
 
@@ -102,3 +103,62 @@ class TestSelectDaySchedule:
 
     def test_no_messages(self) -> None:
         assert select_day_schedule(DATE, [], LOGGER) is None
+
+
+def mod(timestamp: float, queue: float, entry: str) -> Operation:
+    """An operation that applies ``entry`` the way the scraper does."""
+    return Operation(
+        timestamp,
+        queue,
+        entry,
+        lambda day: apply_modification(day, DATE, queue, entry, LOGGER),
+    )
+
+
+class TestReplayOrder:
+    def test_later_partial_update_survives_an_older_cancellation(self) -> None:
+        """Cancel (t=150) of the 18:00 outage, then a partial update (t=200) replaces it."""
+        base = full(100, "18:00-20:00")
+        partial = update(200, 1.1, ["19:00-21:00"], ("17:00", "22:00"))
+        chosen, _ = select_day_schedule(  # type: ignore[misc]
+            DATE, [base, partial], LOGGER, [mod(150, 1.1, "MOD:cancel:18:30")]
+        )
+        assert chosen["schedules"][1.1] == ["19:00-21:00"]
+
+    def test_cancellation_after_a_partial_update_removes_the_new_slot(self) -> None:
+        base = full(100, "18:00-20:00")
+        partial = update(200, 1.1, ["19:00-21:00"], ("17:00", "22:00"))
+        chosen, _ = select_day_schedule(  # type: ignore[misc]
+            DATE, [base, partial], LOGGER, [mod(250, 1.1, "MOD:cancel:19:30")]
+        )
+        assert chosen["schedules"][1.1] == []
+
+    def test_operations_older_than_the_base_are_ignored(self) -> None:
+        chosen, _ = select_day_schedule(  # type: ignore[misc]
+            DATE, [full(100, "18:00-20:00")], LOGGER, [mod(50, 1.1, "MOD:cancel:18:30")]
+        )
+        assert chosen["schedules"][1.1] == ["18:00-20:00"]
+
+
+class TestRepeatedAnnouncements:
+    SLOT = "MOD:additional:13:00-15:00"
+
+    def test_identical_neighbours_are_applied_once(self) -> None:
+        operations = [mod(150, 1.1, self.SLOT), mod(160, 1.1, self.SLOT)]
+        chosen, _ = select_day_schedule(DATE, [full(100, "08:00-09:00")], LOGGER, operations)  # type: ignore[misc]
+        assert chosen["schedules"][1.1] == ["08:00-09:00", "13:00-15:00"]
+
+    def test_repeat_after_a_cancellation_is_not_dropped(self) -> None:
+        """Add 13:00-15:00, cancel it at 13:30, announce it again at 14:00."""
+        operations = [
+            mod(150, 1.1, self.SLOT),
+            mod(160, 1.1, "MOD:cancel:13:30"),
+            mod(170, 1.1, self.SLOT),
+        ]
+        chosen, _ = select_day_schedule(DATE, [full(100, "08:00-09:00")], LOGGER, operations)  # type: ignore[misc]
+        assert chosen["schedules"][1.1] == ["08:00-09:00", "13:00-15:00"]
+
+    def test_outdated_copy_does_not_hide_a_valid_repeat(self) -> None:
+        operations = [mod(50, 1.1, self.SLOT), mod(150, 1.1, self.SLOT)]
+        chosen, _ = select_day_schedule(DATE, [full(100, "08:00-09:00")], LOGGER, operations)  # type: ignore[misc]
+        assert chosen["schedules"][1.1] == ["08:00-09:00", "13:00-15:00"]

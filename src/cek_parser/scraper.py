@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -19,7 +20,7 @@ from .constants import (
 )
 from .custom_schedule import is_other_city, parse_custom_schedule
 from .http import create_session_with_retries, fetch_page
-from .merge import select_day_schedule
+from .merge import Operation, replay, select_day_schedule
 from .modifications_apply import ANNOUNCED_AT, announcement_clock
 from .parsing import dates, partial, telegram
 from .parsing.modifications import extract_modifications
@@ -210,10 +211,10 @@ class PowercutScraper:
 
             self._collect_message(text, timestamp, date, messages_by_date, modifications_by_date)
 
-        all_schedules, base_timestamps = self._select_schedules(messages_by_date)
+        operations = self._build_operations(modifications_by_date)
+        all_schedules = self._select_schedules(messages_by_date, operations)
+        self._apply_orphan_operations(all_schedules, operations)
         self._combine_slots(all_schedules)
-        mods = self._filter_modifications(modifications_by_date, base_timestamps)
-        self.apply_modifications(all_schedules, mods)
         return all_schedules
 
     def _collect_message(
@@ -261,12 +262,14 @@ class PowercutScraper:
             modifications_by_date.setdefault(date, []).append((queue, mod_type, mod_time, msg_time))
 
     def _select_schedules(
-        self, messages_by_date: dict[str, list[ParsedMessage]]
-    ) -> tuple[DaySchedules, dict[str, float]]:
+        self,
+        messages_by_date: dict[str, list[ParsedMessage]],
+        operations: dict[str, list[Operation]],
+    ) -> DaySchedules:
+        """Base schedule + partial updates + modifications of each date, in posting order."""
         all_schedules: DaySchedules = {}
-        base_timestamps: dict[str, float] = {}
         for date, messages in messages_by_date.items():
-            selection = select_day_schedule(date, messages, self.logger)
+            selection = select_day_schedule(date, messages, self.logger, operations.get(date, ()))
             if selection is None:
                 continue
             chosen, description = selection
@@ -276,9 +279,23 @@ class PowercutScraper:
                 f"(posted: {posted.strftime('%Y-%m-%d %H:%M')}, "
                 f"{len(chosen['schedules'])} queues)"
             )
-            base_timestamps[date] = chosen["timestamp"]
             all_schedules[date] = dict(chosen["schedules"])
-        return all_schedules, base_timestamps
+        return all_schedules
+
+    def _apply_orphan_operations(
+        self, all_schedules: DaySchedules, operations: dict[str, list[Operation]]
+    ) -> None:
+        """Modifications of a date without any schedule message.
+
+        Only an additional outage can add data to such a day; the day is created only then.
+        """
+        for date, day_operations in operations.items():
+            if date in all_schedules:
+                continue
+            day: dict[float, list[str]] = {}
+            replay(day, 0, (), day_operations, date, self.logger)
+            if day:
+                all_schedules[date] = day
 
     def _combine_slots(self, all_schedules: DaySchedules) -> None:
         for date, queues_schedules in all_schedules.items():
@@ -290,22 +307,18 @@ class PowercutScraper:
                         f"Combined schedules for {date}, Queue {queue_num}: {combined}"
                     )
 
-    def _filter_modifications(
-        self,
-        modifications_by_date: dict[str, list[TimedModification]],
-        base_timestamps: dict[str, float],
-    ) -> dict[str, dict[float, list[str]]]:
-        """Keep only modifications posted AFTER the base schedule of their date.
+    def _build_operations(
+        self, modifications_by_date: dict[str, list[TimedModification]]
+    ) -> dict[str, list[Operation]]:
+        """Turn parsed modifications into operations, in the order they were posted.
 
-        Result: ``{date: {queue: ["MOD:<type>:<time>", ...]}}``, each queue's list in the
-        order the messages were posted (de-duplicated). Order matters: a cancellation and a
-        prolongation of the same outage only give the right result when replayed in order.
+        Cancellations and prolongations are bound to the clock time of their message (see
+        ``announcement_clock``). Whether a modification is newer than the base schedule,
+        and merging it with partial updates, is decided when the day is assembled.
         """
-        result: dict[str, dict[float, list[str]]] = {}
+        result: dict[str, list[Operation]] = {}
         for date, mod_list in modifications_by_date.items():
-            base_timestamp = base_timestamps.get(date, 0)
-            collected: dict[float, list[str]] = {}
-            filtered = applied = 0
+            operations: list[Operation] = []
             # Stable sort: modifications from the same message keep their order
             for queue_num, mod_type, mod_time, msg_timestamp in sorted(
                 mod_list, key=lambda mod: mod[3]
@@ -326,23 +339,21 @@ class PowercutScraper:
                         mod_time = announced
                     else:
                         mod_time = f"{mod_time}{ANNOUNCED_AT}{announced}"
-                if msg_timestamp > base_timestamp:
-                    entry = f"MOD:{mod_type}:{mod_time}"
-                    queue_mods = collected.setdefault(queue_num, [])
-                    if entry not in queue_mods:
-                        queue_mods.append(entry)
-                    applied += 1
-                else:
-                    filtered += 1
-                    self.logger.debug(
-                        f"Skipping outdated {mod_type} modification for queue {queue_num} "
-                        f"on {date} (mod posted at {msg_timestamp}, "
-                        f"base schedule at {base_timestamp})"
+                entry = f"MOD:{mod_type}:{mod_time}"
+                operations.append(
+                    Operation(
+                        msg_timestamp, queue_num, entry, self._operation(date, queue_num, entry)
                     )
-            if filtered:
-                self.logger.info(
-                    f"Filtered {filtered} outdated modification(s) for {date}, "
-                    f"applied {applied} newer modification(s)"
                 )
-            result[date] = collected
+            result[date] = operations
         return result
+
+    def _operation(
+        self, date: str, queue_num: float, entry: str
+    ) -> Callable[[dict[float, list[str]]], None]:
+        def apply(day: dict[float, list[str]]) -> None:
+            if day.get(queue_num):  # slots from partial updates may still be unmerged
+                day[queue_num] = self.combine_time_slots(date, day[queue_num])
+            modifications_apply.apply_modification(day, date, queue_num, entry, self.logger)
+
+        return apply
