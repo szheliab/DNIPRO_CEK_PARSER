@@ -3,11 +3,14 @@ name: Compare scraper with main
 # Hourly check that the scraper on a candidate branch still produces the same schedules as
 # the scraper on main, against the live channel. Read-only: it never writes to the repo.
 #
-# GitHub runs scheduled workflows only from the default branch, so the schedule starts
-# working after this file is merged. Until then, run it by hand from the Actions tab
-# (workflow_dispatch) or with: gh workflow run compare_scrapers.yml -f candidate=<branch>
+# GitHub runs scheduled and manual (workflow_dispatch) runs only from the default branch, so
+# the hourly schedule starts after this file is merged. Until then the job runs on every
+# push to refactor/modular (the push trigger below), which is enough to check the PR.
 
 on:
+  # Runs on every push to the PR branch, so it can be checked before the merge.
+  push:
+    branches: [refactor/modular]
   schedule:
     - cron: '17 * * * *'   # hourly, off the top of the hour
   workflow_dispatch:
@@ -40,7 +43,7 @@ jobs:
       - name: Checkout candidate
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.candidate || 'refactor/modular' }}
+          ref: ${{ inputs.candidate || github.ref_name }}
           path: candidate
           persist-credentials: false
 
