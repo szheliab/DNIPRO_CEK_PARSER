@@ -103,10 +103,15 @@ Schedule PNGs are committed every few minutes, so the repository grows quickly.
 `dry_run` option) and replaces the history of the default branch with a single commit that has
 the current tree. Notes:
 
-- the branch must allow force pushes from `github-actions[bot]` (no branch protection rule or
-  ruleset blocking non-fast-forward updates);
-- the push uses `--force-with-lease`, and both workflows share the `repo-write` concurrency
-  group, so they never push at the same time;
+- the branch must allow force pushes (no branch protection rule or ruleset blocking
+  non-fast-forward updates);
+- the new root commit contains `.github/workflows/*`; if GitHub refuses the push made with
+  `GITHUB_TOKEN`, add a repository secret `SQUASH_TOKEN` (fine-grained PAT for this repo with
+  Contents and Workflows read/write) and the job will use it. `dry_run` does not push, so it
+  cannot reveal this - check the first real run;
+- the job waits until no `update_schedules.yml` run is active and pushes with
+  `--force-with-lease`, retrying if an update got in first. An update run that starts during
+  the few seconds of the squash fails its push once; the next run works normally;
 - there is intentionally no backup tag - it would keep the old objects (and the size) alive.
   Existing clones must re-clone or `git fetch && git reset --hard origin/main` afterwards.
 

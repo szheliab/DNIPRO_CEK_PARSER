@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from .constants import KYIV_TZ
+from .constants import DATE_FORMAT, KYIV_TZ
 from .slots import combine_time_slots
 from .timeutils import parse_slot_time
 from .types import DaySchedules
@@ -13,14 +13,28 @@ from .types import DaySchedules
 Schedules = DaySchedules
 
 
-def _find_current_slot(time_slots: list[str], date: str, now: datetime) -> int | None:
-    """Index of the slot that is ongoing at ``now`` or - failing that - starts next.
+def cancel_reference_clock(date: str, posted: datetime | None) -> str | None:
+    """Clock time (``HH:MM``) on ``date`` at which a cancellation was announced.
 
-    Only meaningful for today's schedule; for other dates ``None`` is returned.
+    The slot to cancel is chosen relative to the message, not to the moment the scraper
+    runs (it re-reads the channel every few minutes). A message posted before ``date``
+    refers to the start of the day; one posted after ``date`` is ignored (``None``).
+    Unknown post time counts as the start of the day.
     """
-    if now.strftime("%d.%m.%Y") != date:
+    if posted is None:
+        return "00:00"
+    schedule_day = datetime.strptime(date, DATE_FORMAT).date()
+    posted_day = posted.astimezone(KYIV_TZ).date()
+    if posted_day < schedule_day:
+        return "00:00"
+    if posted_day > schedule_day:
         return None
-    clock = now.replace(tzinfo=None)
+    return posted.astimezone(KYIV_TZ).strftime("%H:%M")
+
+
+def _find_current_slot(time_slots: list[str], date: str, clock_str: str) -> int | None:
+    """Index of the slot that is ongoing at ``clock_str`` or - failing that - starts next."""
+    clock = parse_slot_time(date, clock_str)
     upcoming: tuple[datetime, int] | None = None
     for idx, slot in enumerate(time_slots):
         start_str, end_str = slot.split("-")
@@ -44,7 +58,9 @@ def modify_time_slots(
 ) -> list[str]:
     """Return ``time_slots`` changed by a ``prolong``, ``early_start`` or ``cancel``.
 
-    ``now`` (Kyiv time) defaults to the current time; it decides which slot is "current".
+    ``mod_time`` is the new end (prolong), the new start (early_start) or, for cancel,
+    the clock time the cancellation was announced (see ``cancel_reference_clock``).
+    ``now`` (Kyiv time, default: current time) decides which slot a prolongation extends.
     """
     if not time_slots:
         if mod_type == "early_start":
@@ -140,11 +156,12 @@ def modify_time_slots(
         )
 
     elif mod_type == "cancel":
-        # Cancel the current outage slot: the one in progress or, failing that, the next one
-        slot_to_modify = _find_current_slot(time_slots, date, now)
+        # Cancel the slot in progress when the message was posted or, failing that, the next one
+        slot_to_modify = _find_current_slot(time_slots, date, mod_time)
         if slot_to_modify is None:
             logger.warning(
-                f"Cannot apply cancellation{queue_str} on {date}: no current or upcoming slot"
+                f"Cannot apply cancellation at {mod_time}{queue_str} on {date}: "
+                "no current or upcoming slot"
             )
             return time_slots
         modified = time_slots.copy()

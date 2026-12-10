@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime
 
 import pytest
 
+from cek_parser.constants import KYIV_TZ
 from cek_parser.parsing import dates, partial, telegram
 from cek_parser.parsing.schedules import extract_all_schedules, extract_queue_numbers
 
@@ -28,11 +29,20 @@ class TestExtractDate:
     def test_unknown_month_is_ignored(self) -> None:
         assert dates.extract_date("на 5 абракадабра", 2026, LOGGER) is None
 
-    def test_month_before_current_rolls_over_to_next_year(self) -> None:
-        past = kyiv_today() - timedelta(days=62)
-        result = dates.extract_date(ukrainian_date(past), past.year, LOGGER)
-        assert result is not None
-        assert result.endswith(str(past.year + 1))
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("5 січня", "5.01.2027"),  # January seen in December -> next year
+            ("10 грудня", "10.12.2026"),
+            ("1 листопада", "1.11.2027"),  # any month before the current one rolls over
+        ],
+    )
+    def test_month_before_current_rolls_over_to_next_year(
+        self, monkeypatch: pytest.MonkeyPatch, text: str, expected: str
+    ) -> None:
+        december = datetime(2026, 12, 10, 12, 0, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(dates, "kyiv_now", lambda: december)
+        assert dates.extract_date(text, 2026, LOGGER) == expected
 
     def test_no_date(self) -> None:
         assert dates.extract_date("без дати", 2026, LOGGER) is None

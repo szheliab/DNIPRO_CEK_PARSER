@@ -20,6 +20,7 @@ from .constants import (
 from .custom_schedule import is_other_city, parse_custom_schedule
 from .http import create_session_with_retries, fetch_page
 from .merge import select_day_schedule
+from .modifications_apply import cancel_reference_clock
 from .parsing import dates, partial, telegram
 from .parsing.modifications import extract_modifications
 from .parsing.schedules import extract_all_schedules, extract_queue_numbers
@@ -304,6 +305,14 @@ class PowercutScraper:
             collected: dict[float, set[str]] = {}
             filtered = applied = 0
             for queue_num, mod_type, mod_time, msg_timestamp in mod_list:
+                if mod_type == "cancel":
+                    posted = (
+                        datetime.fromtimestamp(msg_timestamp, tz=KYIV_TZ) if msg_timestamp else None
+                    )
+                    reference = cancel_reference_clock(date, posted)
+                    if reference is None:
+                        continue
+                    mod_time = reference
                 if msg_timestamp > base_timestamp:
                     collected.setdefault(queue_num, set()).add(f"MOD:{mod_type}:{mod_time}")
                     applied += 1

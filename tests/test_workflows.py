@@ -23,19 +23,22 @@ def test_squash_runs_weekly_and_on_demand() -> None:
     assert "workflow_dispatch" in triggers
 
 
-def test_squash_and_updates_never_push_concurrently() -> None:
-    squash = load("squash_history.yml")["concurrency"]
-    update = load("update_schedules.yml")["concurrency"]
-    assert squash["group"] == update["group"] == "repo-write"
-    assert squash["cancel-in-progress"] is False
-    assert update["cancel-in-progress"] is False
+def test_squash_is_not_queued_behind_schedule_updates() -> None:
+    """A shared concurrency group would let frequent update runs cancel the pending squash."""
+    squash = load("squash_history.yml")
+    update = load("update_schedules.yml")
+    assert squash["concurrency"]["group"] != (update.get("concurrency") or {}).get("group")
+    steps = squash["jobs"]["squash"]["steps"]
+    assert any("update_schedules.yml" in step.get("run", "") for step in steps)
+    assert squash["permissions"]["actions"] == "read"
 
 
-def test_squash_needs_write_permission_and_full_history() -> None:
+def test_squash_needs_write_permission_and_a_short_fetch() -> None:
     workflow = load("squash_history.yml")
-    assert workflow["permissions"] == {"contents": "write"}
+    assert workflow["permissions"]["contents"] == "write"
     checkout = workflow["jobs"]["squash"]["steps"][0]
-    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["fetch-depth"] == 2
+    assert "SQUASH_TOKEN" in checkout["with"]["token"]
 
 
 def test_squash_pushes_with_a_lease() -> None:

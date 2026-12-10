@@ -111,3 +111,20 @@ class TestGenerateJson:
         ((_, day),) = doc["fact"]["data"].items()
         assert day["GPV4.2"]["8"] == "no"
         assert day["GPV4.2"]["12"] == "yes"
+
+
+class TestCancellation:
+    def test_cancel_removes_the_slot_in_progress_when_posted(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        base = full_schedule_text(label, "00:00-01:00").replace(
+            "🔹 Черга 3.1\n00:00-01:00", "🔹 Черга 3.1\n00:00-01:00\n22:00-23:00"
+        )
+        cancel = f"На {label} скасовано відключення черги 3.1"
+        posted = today.replace(hour=0, minute=30)
+        _, schedules = scrape(
+            message_widget(base, today - timedelta(hours=2)),
+            message_widget(cancel, posted),
+        )
+        assert schedules[today_key()][3.1] == ["22:00-23:00"]
+        assert schedules[today_key()][3.2] == ["00:00-01:00"]

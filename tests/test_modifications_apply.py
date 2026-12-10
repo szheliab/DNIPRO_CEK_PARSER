@@ -7,7 +7,11 @@ from datetime import datetime
 import pytest
 
 from cek_parser.constants import KYIV_TZ
-from cek_parser.modifications_apply import apply_modifications, modify_time_slots
+from cek_parser.modifications_apply import (
+    apply_modifications,
+    cancel_reference_clock,
+    modify_time_slots,
+)
 
 from .helpers import LOGGER
 
@@ -19,35 +23,53 @@ def at(clock: str, date: str = DATE) -> datetime:
 
 
 class TestCancel:
-    def test_cancels_slot_in_progress(self) -> None:
+    def test_cancels_slot_in_progress_when_posted(self) -> None:
         slots = ["02:00-05:00", "12:00-16:00", "20:00-24:00"]
-        result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("13:30"))
-        assert result == ["02:00-05:00", "20:00-23:59"]  # recombine turns 24:00 into 23:59
+        result = modify_time_slots(slots, "cancel", "13:30", DATE, 1.1, LOGGER)
+        # recombine turns 24:00 into 23:59
+        assert result == ["02:00-05:00", "20:00-23:59"]
 
     def test_cancels_next_slot_when_none_in_progress(self) -> None:
         slots = ["02:00-05:00", "12:00-16:00", "20:00-24:00"]
-        result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("17:00"))
+        result = modify_time_slots(slots, "cancel", "17:00", DATE, 1.1, LOGGER)
         assert result == ["02:00-05:00", "12:00-16:00"]
+
+    def test_result_does_not_depend_on_when_the_scraper_runs(self) -> None:
+        slots = ["12:00-16:00", "20:00-24:00"]
+        for now in (at("12:30"), at("17:00"), at("23:00")):
+            result = modify_time_slots(slots, "cancel", "12:10", DATE, 1.1, LOGGER, now=now)
+            assert result == ["20:00-23:59"]
 
     def test_nothing_to_cancel_after_last_slot(self, caplog: pytest.LogCaptureFixture) -> None:
         slots = ["02:00-05:00"]
         with caplog.at_level("WARNING"):
-            result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("23:00"))
+            result = modify_time_slots(slots, "cancel", "23:00", DATE, 1.1, LOGGER)
         assert result == slots
         assert "Cannot apply cancellation" in caplog.text
 
-    def test_other_days_are_not_touched(self) -> None:
-        slots = ["12:00-16:00"]
-        result = modify_time_slots(
-            slots, "cancel", "00:00", "11.12.2026", 1.1, LOGGER, now=at("13:00")
-        )
-        assert result == slots
-
     def test_cancelling_the_only_slot_leaves_queue_without_outage(self) -> None:
         schedules = {DATE: {1.1: ["12:00-16:00"], 2.1: ["12:00-16:00"]}}
-        apply_modifications(schedules, {DATE: {1.1: ["MOD:cancel:00:00"]}}, LOGGER)
-        assert 1.1 in schedules[DATE]
+        apply_modifications(schedules, {DATE: {1.1: ["MOD:cancel:13:00"]}}, LOGGER)
+        assert schedules[DATE][1.1] == []
         assert schedules[DATE][2.1] == ["12:00-16:00"]
+
+
+class TestCancelReferenceClock:
+    def test_posted_on_the_day(self) -> None:
+        assert cancel_reference_clock(DATE, at("12:10")) == "12:10"
+
+    def test_posted_the_day_before_means_start_of_day(self) -> None:
+        assert cancel_reference_clock(DATE, at("22:00", "09.12.2026")) == "00:00"
+
+    def test_unpadded_date_key(self) -> None:
+        posted = at("12:10", "05.12.2026")
+        assert cancel_reference_clock("5.12.2026", posted) == "12:10"
+
+    def test_posted_after_the_day_is_ignored(self) -> None:
+        assert cancel_reference_clock(DATE, at("01:00", "11.12.2026")) is None
+
+    def test_unknown_post_time(self) -> None:
+        assert cancel_reference_clock(DATE, None) == "00:00"
 
 
 class TestProlongAndEarlyStart:
