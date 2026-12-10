@@ -13,7 +13,7 @@ show_missing = true
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py314"
 src = ["src", "tests"]
 # Pre-existing test modules are kept byte-for-byte; new tests are linted and formatted.
 extend-exclude = [
@@ -33,7 +33,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 "src/cek_parser/parsing/*.py" = ["E501"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.14"
 mypy_path = "src"
 strict = true
 warn_unused_ignores = true

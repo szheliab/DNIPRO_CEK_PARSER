@@ -16,7 +16,7 @@ charts. A GitHub Actions workflow refreshes everything every few minutes.
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.14+
 - Dependencies in `requirements.txt` (development tools in `requirements-dev.txt`)
 - A Cyrillic-capable TrueType font for the images (DejaVu Sans on Linux; set
   `CEK_FONT_PATH` / `CEK_FONT_BOLD_PATH` to use another one)
