@@ -1,0 +1,200 @@
+"""Applying parsed modifications (``MOD:<type>:<value>``) to day schedules."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+from .constants import KYIV_TZ
+from .slots import combine_time_slots
+from .timeutils import parse_slot_time
+from .types import DaySchedules
+
+Schedules = DaySchedules
+
+
+def _find_current_slot(time_slots: list[str], date: str, now: datetime) -> int | None:
+    """Index of the slot that is ongoing at ``now`` or - failing that - starts next.
+
+    Only meaningful for today's schedule; for other dates ``None`` is returned.
+    """
+    if now.strftime("%d.%m.%Y") != date:
+        return None
+    clock = now.replace(tzinfo=None)
+    upcoming: tuple[datetime, int] | None = None
+    for idx, slot in enumerate(time_slots):
+        start_str, end_str = slot.split("-")
+        start = parse_slot_time(date, start_str)
+        end = parse_slot_time(date, "23:59" if end_str == "24:00" else end_str)
+        if start <= clock <= end:
+            return idx
+        if start > clock and (upcoming is None or start < upcoming[0]):
+            upcoming = (start, idx)
+    return upcoming[1] if upcoming else None
+
+
+def modify_time_slots(
+    time_slots: list[str],
+    mod_type: str,
+    mod_time: str,
+    date: str,
+    queue_num: float | None,
+    logger: logging.Logger,
+    now: datetime | None = None,
+) -> list[str]:
+    """Return ``time_slots`` changed by a ``prolong``, ``early_start`` or ``cancel``.
+
+    ``now`` (Kyiv time) defaults to the current time; it decides which slot is "current".
+    """
+    if not time_slots:
+        if mod_type == "early_start":
+            logger.warning(
+                f"Cannot apply early start for queue {queue_num} on {date}: no existing time slots"
+            )
+        return time_slots
+
+    now = now or datetime.now(KYIV_TZ)
+    current_time = now.replace(tzinfo=None)  # slots are naive Kyiv wall-clock times
+    queue_str = f" for queue {queue_num}" if queue_num else ""
+
+    if mod_type == "prolong":
+        # Find which slot to prolong
+        # Strategy: the slot that is ongoing or the one that ended most recently
+        slot_to_modify = None
+
+        for idx, slot in enumerate(time_slots):
+            start_time_str, end_time_str = slot.split("-")
+            try:
+                slot_start = datetime.strptime(f"{date} {start_time_str}", "%d.%m.%Y %H:%M")
+                slot_end = datetime.strptime(f"{date} {end_time_str}", "%d.%m.%Y %H:%M")
+
+                # Check if this slot is currently ongoing
+                if slot_start <= current_time <= slot_end:
+                    slot_to_modify = idx
+                    break
+
+                # Check if this slot just ended (within last 2 hours) - might be getting extended
+                elif current_time > slot_end and (current_time - slot_end).total_seconds() < 7200:
+                    slot_to_modify = idx
+            except (ValueError, TypeError, KeyError) as e:
+                logger.warning(f"Failed to parse time slot '{slot}' for date '{date}': {e}")
+                continue
+
+        # If no specific slot found, extend the last one (default behavior)
+        # This fallback is used when no slot is currently ongoing or recently ended
+        if slot_to_modify is None:
+            logger.info(
+                f"Prolong fallback: No ongoing or recent slot found{queue_str}. "
+                f"Extending last slot to {mod_time} as fallback."
+            )
+            if len(time_slots) == 0:
+                logger.error(f"Cannot apply prolongation{queue_str}: no time slots available")
+                return time_slots  # Return unmodified
+            slot_to_modify = len(time_slots) - 1
+
+        # Modify the identified slot
+        modified = time_slots.copy()
+        start_time = modified[slot_to_modify].split("-")[0]
+        modified[slot_to_modify] = f"{start_time}-{mod_time}"
+
+        logger.debug(
+            f"  Prolonging slot {slot_to_modify + 1} of {len(time_slots)}{queue_str}: "
+            f"{time_slots[slot_to_modify]} → {modified[slot_to_modify]}"
+        )
+
+    elif mod_type == "early_start":
+        # Find which slot to start earlier
+        slot_to_modify = None
+        nearest_start = None
+        early_start_time = datetime.strptime(f"{date} {mod_time}", "%d.%m.%Y %H:%M")
+
+        for idx, slot in enumerate(time_slots):
+            start_time_str, _ = slot.split("-")
+            try:
+                slot_start = datetime.strptime(f"{date} {start_time_str}", "%d.%m.%Y %H:%M")
+
+                if slot_start >= early_start_time and (
+                    nearest_start is None or slot_start < nearest_start
+                ):
+                    slot_to_modify = idx
+                    nearest_start = slot_start
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Failed to parse slot start time: {e}")
+                continue
+
+        if slot_to_modify is None:
+            logger.warning(
+                f"Cannot apply early start at {mod_time}{queue_str}: "
+                "no slot starts at or after that time"
+            )
+            return time_slots
+
+        # Modify the identified slot
+        modified = time_slots.copy()
+        end_time = modified[slot_to_modify].split("-")[1]
+        modified[slot_to_modify] = f"{mod_time}-{end_time}"
+
+        logger.debug(
+            f"  Early start for slot {slot_to_modify + 1} of {len(time_slots)}{queue_str}: "
+            f"{time_slots[slot_to_modify]} → {modified[slot_to_modify]}"
+        )
+
+    elif mod_type == "cancel":
+        # Cancel the current outage slot: the one in progress or, failing that, the next one
+        slot_to_modify = _find_current_slot(time_slots, date, now)
+        if slot_to_modify is None:
+            logger.warning(
+                f"Cannot apply cancellation{queue_str} on {date}: no current or upcoming slot"
+            )
+            return time_slots
+        modified = time_slots.copy()
+        removed = modified.pop(slot_to_modify)
+        logger.debug(f"  Cancelled slot {removed}{queue_str}")
+
+    else:
+        modified = time_slots
+
+    # Recombine slots in case modification created overlap
+    return combine_time_slots(date, modified)
+
+
+def apply_modifications(
+    schedules: Schedules,
+    modifications: dict[str, dict[float, list[str]]],
+    logger: logging.Logger,
+) -> None:
+    """Apply ``MOD:<type>:<data>`` modifications to ``schedules`` in place."""
+    for date, queue_mods in modifications.items():
+        if date not in schedules:
+            schedules[date] = {}
+
+        for queue_num, mod_list in queue_mods.items():
+            for mod in mod_list:
+                parts = mod.split(":", 2)  # "MOD:prolong:13:00" -> 3 parts
+                if len(parts) < 3:
+                    continue
+                mod_type, mod_data = parts[1], parts[2]
+
+                if mod_type == "additional":
+                    # A new outage slot (data is "HH:MM-HH:MM")
+                    schedules[date].setdefault(queue_num, []).append(mod_data)
+                    schedules[date][queue_num] = combine_time_slots(
+                        date, schedules[date][queue_num]
+                    )
+                    logger.info(
+                        f"Added additional outage {mod_data} to queue {queue_num} on {date}"
+                    )
+                elif queue_num in schedules[date]:
+                    modified = modify_time_slots(
+                        schedules[date][queue_num], mod_type, mod_data, date, queue_num, logger
+                    )
+                    schedules[date][queue_num] = modified
+                    logger.info(
+                        f"Applied {mod_type} modification to queue {queue_num} "
+                        f"on {date}: {modified}"
+                    )
+                elif mod_type == "early_start":
+                    logger.warning(
+                        f"Cannot apply early start for queue {queue_num} "
+                        f"on {date}: no existing schedule"
+                    )

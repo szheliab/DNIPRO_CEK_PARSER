@@ -1,85 +1,129 @@
 # Dnipro CEK Parser
 
-A Python-based scraper for electricity outage schedules in Dnipro, Ukraine. This tool scrapes powercut schedules from Telegram channels, processes the data into JSON format, and generates visual charts (PNG images) for easy viewing.
+Scrapes electricity outage schedules of Dnipro (DTEK/CEK) from the public Telegram channel
+[`t.me/s/cek_info`](https://t.me/s/cek_info), writes them to `out/cek.json` and renders PNG
+charts. A GitHub Actions workflow refreshes everything every few minutes.
 
 ## Features
 
-- Scrapes electricity outage schedules for all queues from specified Telegram channels
-- Outputs data in JSON format
-- Generates hourly outage charts as PNG images
-- Supports multiple groups and dates
-- Cleans up old data automatically
-- Handles Ukrainian date formats and timezones (Europe/Kyiv)
+- Reads outage schedules for all queues (1.1 … 6.2) from the channel page
+- Understands several message formats, partial schedule updates, prolongations, early
+  starts, additional outages and cancellations
+- Custom schedules for whole-number queues (1, 2, 3) and filtering of other cities
+- Writes `out/cek.json` (a format used by third-party code - see below)
+- Renders per-day and per-queue PNG charts
+- Europe/Kyiv time everywhere
 
 ## Requirements
 
 - Python 3.11+
-- Dependencies listed in `requirements.txt`
+- Dependencies in `requirements.txt` (development tools in `requirements-dev.txt`)
+- A Cyrillic-capable TrueType font for the images (DejaVu Sans on Linux; set
+  `CEK_FONT_PATH` / `CEK_FONT_BOLD_PATH` to use another one)
 
 ## Installation
 
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd DNIPRO_CEK_PARSER
-   ```
-
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+git clone https://github.com/szheliab/DNIPRO_CEK_PARSER.git
+cd DNIPRO_CEK_PARSER
+pip install -r requirements.txt
+```
 
 ## Usage
 
-### Scraping Data
-
-Run the scraper to fetch and process outage schedules:
+### Scraping
 
 ```bash
-python src/cek_scraper.py --channel-url <telegram-channel-url> --region dnipro
+python src/cek_scraper.py --url https://t.me/s/cek_info --output out/cek.json --region dnipro
 ```
 
-Optional arguments:
-- `--start-date DD.MM.YYYY`: Start date for scraping (default: today)
-- `--end-date DD.MM.YYYY`: End date for scraping (default: tomorrow)
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--url` | `https://t.me/s/cek_info` | channel page |
+| `--output` | `out/cek.json` | JSON file; an existing file is updated in place |
+| `--region` | `dnipro` | `regionId` in the JSON |
+| `--start-date`, `--end-date` | today / tomorrow | `DD.MM.YYYY` range of schedule dates |
+| `--log-level` | `DEBUG` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
-### Generating Images
+### Images
 
-Generate outage charts from JSON data:
-
-For full schedule:
 ```bash
-python src/gener_im_full.py
+python src/gener_im_full.py   # out/images/gpv-all-today.png, gpv-all-tomorrow.png
+python src/gener_im_1_G.py    # out/images/gpv-<queue>-emergency.png
 ```
 
-For 1 group on 2 dates:
+Both scripts use the newest `*.json` in `out/`.
+
+## The `out/cek.json` contract
+
+Other projects read `out/cek.json`, so **its path and format are stable**: top-level keys
+(`regionId`, `lastUpdated`, `fact`, `preset`, `lastUpdateStatus`, `meta`,
+`regionAffiliation`), `fact.data` keyed by the Unix timestamp of the day's midnight (Kyiv),
+queues `GPV1.1` … `GPV6.2` with hours `"1"` … `"24"` and the states `yes`, `no`, `first`,
+`second`, `maybe`, `mfirst`, `msecond`. `tests/test_output_contract.py` compares the generated
+document with a copy of the published file (`tests/data/cek_contract_sample.json`).
+
+## Project structure
+
+```
+src/
+├── cek_scraper.py         # entry point of the scraper (CLI)
+├── gener_im_full.py       # entry point: all queues for one day
+├── gener_im_1_G.py        # entry point: one queue for two days
+├── custom_schedule.py     # import path kept for compatibility
+└── cek_parser/            # the implementation
+    ├── cli.py             # argument parsing, load/validate/save
+    ├── scraper.py         # PowercutScraper: fetch -> parse -> merge -> apply
+    ├── http.py            # session with retries, page download
+    ├── parsing/           # telegram widgets, schedules, modifications, dates, partial updates
+    ├── merge.py           # base (full) schedule + partial updates
+    ├── modifications_apply.py  # prolong / early start / additional / cancel
+    ├── slots.py           # slot merging, per-hour states
+    ├── document.py        # JSON document builder (out/cek.json)
+    ├── validation.py      # structure checks before saving
+    ├── custom_schedule.py # whole-number queues, other-city filter
+    └── images/            # shared drawing code + full / per-queue renderers
+tests/                     # pytest (also runs the original unittest modules)
+.github/workflows/
+├── update_schedules.yml   # scrape + render + commit every 7 minutes
+├── squash_history.yml     # weekly: collapse git history into one commit
+└── tests.yml              # lint, type check, tests on push / PR
+```
+
+## Cancellations
+
+A message like "скасовано відключення черги 3.1" removes the **current** outage slot of that
+queue (the one in progress, otherwise the next one) from today's schedule. For other days
+nothing is changed.
+
+## Weekly history squash
+
+Schedule PNGs are committed every few minutes, so the repository grows quickly.
+`squash_history.yml` runs on Sundays (03:00 UTC, or manually via *Run workflow*, with a
+`dry_run` option) and replaces the history of the default branch with a single commit that has
+the current tree. Notes:
+
+- the branch must allow force pushes from `github-actions[bot]` (no branch protection rule or
+  ruleset blocking non-fast-forward updates);
+- the push uses `--force-with-lease`, and both workflows share the `repo-write` concurrency
+  group, so they never push at the same time;
+- there is intentionally no backup tag - it would keep the old objects (and the size) alive.
+  Existing clones must re-clone or `git fetch && git reset --hard origin/main` afterwards.
+
+GitHub frees the unreachable objects with its own garbage collection, so the reported
+repository size drops after some time, not instantly.
+
+## Development
+
 ```bash
-python src/gener_im_1_G.py
-```
-
-## Output
-
-- JSON data is saved in the `out/` directory
-- Generated images are saved in `out/images/`
-- Logs are written to `logs/full_log.log`
-
-## Project Structure
-
-```
-.
-├── README.md
-├── requirements.txt
-├── src/
-│   ├── cek_scraper.py       # Main scraper script
-│   ├── gener_im_full.py     # Full schedule image generator
-│   └── gener_im_1_G.py      # 1-group schedule image generator
-└── out/                    # Output directory (created automatically)
-    ├── images/             # Generated PNG charts
-    └── ...                 # JSON data files
+pip install -r requirements-dev.txt
+ruff check . && ruff format --check .
+mypy src
+pytest --cov
 ```
 
 ## Dependencies
 
-- `requests`: HTTP requests
+- `requests`, `urllib3`: HTTP with retries
 - `beautifulsoup4`: HTML parsing
-- `Pillow`: Image generation
+- `Pillow`: image generation

@@ -1,0 +1,70 @@
+name: Squash history weekly
+
+# Replaces the whole history of the default branch with ONE commit holding the current
+# tree, so the repository does not grow forever (schedule PNGs are committed every few
+# minutes). Old commits become unreachable; there is no backup tag on purpose, because a
+# tag would keep the old objects alive.
+#
+# Requires: the default branch must accept force pushes from github-actions[bot]
+# (no branch protection / ruleset blocking "non-fast-forward" updates).
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'   # Sundays 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only build the squashed commit, do not push'
+        type: boolean
+        default: false
+
+# Same group as update_schedules.yml so the two never push at the same time.
+concurrency:
+  group: repo-write
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  squash:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+
+      - name: Squash history into a single commit
+        id: squash
+        run: |
+          set -euo pipefail
+          branch="${GITHUB_REF_NAME}"
+          before="$(git rev-list --count HEAD)"
+          if [ "$before" -le 1 ]; then
+            echo "History already has a single commit - nothing to do"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          commit="$(git commit-tree "$tree" -m "Squash history - $(date -u +'%Y-%m-%d %H:%M:%S UTC')" \
+                                          -m "Replaces $before commits with the current tree.")"
+          echo "Squashed $before commits into $commit"
+
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run - not pushing"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Only overwrite the branch if nobody pushed since we checked it out.
+          git push --force-with-lease="refs/heads/$branch:$(git rev-parse HEAD)" \
+            origin "$commit:refs/heads/$branch"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"

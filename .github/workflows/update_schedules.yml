@@ -5,6 +5,11 @@ on:
     - cron: '*/7 * * * *'
   workflow_dispatch:
 
+# Serialize with squash_history.yml: never push to the branch at the same time.
+concurrency:
+  group: repo-write
+  cancel-in-progress: false
+
 jobs:
   scrape-and-check:
     runs-on: ubuntu-24.04

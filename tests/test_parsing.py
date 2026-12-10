@@ -1,0 +1,100 @@
+"""Pure parsing helpers: dates, partial updates, telegram widgets, schedules."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from cek_parser.parsing import dates, partial, telegram
+from cek_parser.parsing.schedules import extract_all_schedules, extract_queue_numbers
+
+from .helpers import LOGGER, hours_ago, kyiv_today, message_widget, page, ukrainian_date
+
+
+class TestQueueNumbers:
+    def test_only_decimal_queues(self) -> None:
+        assert extract_queue_numbers("черги 1.1, 2.2 та 3 і 10.1") == [1.1, 2.2]
+
+
+class TestExtractDate:
+    def test_parses_day_and_month(self) -> None:
+        today = kyiv_today()
+        text = f"Графік на {ukrainian_date(today)}"
+        assert dates.extract_date(text, today.year, LOGGER) == (
+            f"{today.day}.{today.month:02d}.{today.year}"
+        )
+
+    def test_unknown_month_is_ignored(self) -> None:
+        assert dates.extract_date("на 5 абракадабра", 2026, LOGGER) is None
+
+    def test_month_before_current_rolls_over_to_next_year(self) -> None:
+        past = kyiv_today() - timedelta(days=62)
+        result = dates.extract_date(ukrainian_date(past), past.year, LOGGER)
+        assert result is not None
+        assert result.endswith(str(past.year + 1))
+
+    def test_no_date(self) -> None:
+        assert dates.extract_date("без дати", 2026, LOGGER) is None
+
+
+class TestPartialUpdates:
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Зміни в ГПВ на 15 січня з 19:00 до 24:00",
+            "Повідомляємо про зміни в графіку з 19:00",
+        ],
+    )
+    def test_detected(self, message: str) -> None:
+        assert partial.is_partial_schedule_update(message)
+
+    def test_full_schedule_is_not_partial(self) -> None:
+        assert not partial.is_partial_schedule_update("Графік на 15 січня\nЧерга 1.1\n00:00-02:00")
+
+    def test_header_range_is_zero_padded(self) -> None:
+        assert partial.extract_time_range_from_header("зміни з 9:00 до 24:00") == ("09:00", "24:00")
+
+    def test_header_range_only_looks_at_first_200_characters(self) -> None:
+        assert partial.extract_time_range_from_header("x" * 200 + " з 19:00 до 24:00") is None
+
+
+class TestTelegramPage:
+    def test_reads_text_and_kyiv_timestamp(self) -> None:
+        posted = hours_ago(1)
+        content = page(message_widget("Черга 1.1\n00:00-02:00", posted))
+        ((text, timestamp),) = telegram.iter_messages(content, LOGGER)
+        assert text == "Черга 1.1\n00:00-02:00"
+        assert timestamp is not None
+        assert timestamp.utcoffset() == posted.utcoffset()
+        assert abs((timestamp - posted).total_seconds()) < 1
+
+    def test_message_without_text_is_skipped(self) -> None:
+        content = b'<div class="tgme_widget_message"><img src="x"/></div>'
+        assert telegram.iter_messages(content, LOGGER) == []
+
+    def test_missing_timestamp_is_none(self) -> None:
+        content = (
+            b'<div class="tgme_widget_message">'
+            b'<div class="tgme_widget_message_text">hello</div></div>'
+        )
+        assert telegram.iter_messages(content, LOGGER) == [("hello", None)]
+
+
+class TestExtractAllSchedules:
+    def test_cherga_block_format(self) -> None:
+        message = "🔹 Черга 1.1\n10:00-12:00\n14:00-20:00\n🔹 Черга 1.2\n00:00-02:00"
+        assert extract_all_schedules(message) == {
+            1.1: ["10:00-12:00", "14:00-20:00"],
+            1.2: ["00:00-02:00"],
+        }
+
+    def test_midnight_end_becomes_24(self) -> None:
+        assert extract_all_schedules("🔹 Черга 1.1\n20:00-00:00") == {1.1: ["20:00-24:00"]}
+
+    def test_pin_format_deduplicates(self) -> None:
+        message = "📌 1.1 з 15:00 по 22:00 і ще раз з 15:00 по 22:00"
+        assert extract_all_schedules(message) == {1.1: ["15:00-22:00"]}
+
+    def test_no_schedule(self) -> None:
+        assert extract_all_schedules("просто текст") == {}

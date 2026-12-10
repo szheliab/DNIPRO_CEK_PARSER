@@ -1,0 +1,93 @@
+"""Applying prolongations, early starts, additional outages and cancellations."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from cek_parser.constants import KYIV_TZ
+from cek_parser.modifications_apply import apply_modifications, modify_time_slots
+
+from .helpers import LOGGER
+
+DATE = "10.12.2026"
+
+
+def at(clock: str, date: str = DATE) -> datetime:
+    return datetime.strptime(f"{date} {clock}", "%d.%m.%Y %H:%M").replace(tzinfo=KYIV_TZ)
+
+
+class TestCancel:
+    def test_cancels_slot_in_progress(self) -> None:
+        slots = ["02:00-05:00", "12:00-16:00", "20:00-24:00"]
+        result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("13:30"))
+        assert result == ["02:00-05:00", "20:00-23:59"]  # recombine turns 24:00 into 23:59
+
+    def test_cancels_next_slot_when_none_in_progress(self) -> None:
+        slots = ["02:00-05:00", "12:00-16:00", "20:00-24:00"]
+        result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("17:00"))
+        assert result == ["02:00-05:00", "12:00-16:00"]
+
+    def test_nothing_to_cancel_after_last_slot(self, caplog: pytest.LogCaptureFixture) -> None:
+        slots = ["02:00-05:00"]
+        with caplog.at_level("WARNING"):
+            result = modify_time_slots(slots, "cancel", "00:00", DATE, 1.1, LOGGER, now=at("23:00"))
+        assert result == slots
+        assert "Cannot apply cancellation" in caplog.text
+
+    def test_other_days_are_not_touched(self) -> None:
+        slots = ["12:00-16:00"]
+        result = modify_time_slots(
+            slots, "cancel", "00:00", "11.12.2026", 1.1, LOGGER, now=at("13:00")
+        )
+        assert result == slots
+
+    def test_cancelling_the_only_slot_leaves_queue_without_outage(self) -> None:
+        schedules = {DATE: {1.1: ["12:00-16:00"], 2.1: ["12:00-16:00"]}}
+        apply_modifications(schedules, {DATE: {1.1: ["MOD:cancel:00:00"]}}, LOGGER)
+        assert 1.1 in schedules[DATE]
+        assert schedules[DATE][2.1] == ["12:00-16:00"]
+
+
+class TestProlongAndEarlyStart:
+    def test_prolongs_slot_in_progress(self) -> None:
+        slots = ["08:00-10:00", "14:00-16:00"]
+        result = modify_time_slots(slots, "prolong", "12:00", DATE, 2.1, LOGGER, now=at("09:00"))
+        assert result == ["08:00-12:00", "14:00-16:00"]
+
+    def test_prolongs_last_slot_as_fallback(self) -> None:
+        slots = ["08:00-10:00", "14:00-16:00"]
+        result = modify_time_slots(slots, "prolong", "18:00", DATE, 2.1, LOGGER, now=at("04:00"))
+        assert result == ["08:00-10:00", "14:00-18:00"]
+
+    def test_uses_kyiv_clock_not_system_clock(self) -> None:
+        """A slot that ended 30 min ago (Kyiv) is the one being prolonged."""
+        slots = ["08:00-10:00", "14:00-16:00"]
+        result = modify_time_slots(slots, "prolong", "11:00", DATE, 2.1, LOGGER, now=at("10:30"))
+        assert result == ["08:00-11:00", "14:00-16:00"]
+
+    def test_early_start_moves_nearest_upcoming_slot(self) -> None:
+        slots = ["08:00-10:00", "14:00-16:00"]
+        result = modify_time_slots(
+            slots, "early_start", "13:00", DATE, 2.1, LOGGER, now=at("09:00")
+        )
+        assert result == ["08:00-10:00", "13:00-16:00"]
+
+
+class TestApplyModifications:
+    def test_additional_slot_is_added_and_merged(self) -> None:
+        schedules = {DATE: {1.1: ["08:00-10:00"]}}
+        apply_modifications(schedules, {DATE: {1.1: ["MOD:additional:10:00-12:00"]}}, LOGGER)
+        assert schedules[DATE][1.1] == ["08:00-12:00"]
+
+    def test_additional_slot_creates_missing_queue(self) -> None:
+        schedules: dict[str, dict[float, list[str]]] = {}
+        apply_modifications(schedules, {DATE: {5.1: ["MOD:additional:00:00-05:00"]}}, LOGGER)
+        assert schedules == {DATE: {5.1: ["00:00-05:00"]}}
+
+    def test_early_start_without_queue_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        schedules: dict[str, dict[float, list[str]]] = {DATE: {}}
+        with caplog.at_level("WARNING"):
+            apply_modifications(schedules, {DATE: {2.1: ["MOD:early_start:10:40"]}}, LOGGER)
+        assert "no existing schedule" in caplog.text

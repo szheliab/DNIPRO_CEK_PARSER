@@ -1,0 +1,113 @@
+"""PowercutScraper on fake Telegram pages (no network)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from cek_parser.scraper import PowercutScraper
+
+from .helpers import (
+    LOGGER,
+    FakeSession,
+    full_schedule_text,
+    hours_ago,
+    kyiv_today,
+    message_widget,
+    page,
+    ukrainian_date,
+)
+
+
+def scrape(*widgets: str, **kwargs: object) -> tuple[PowercutScraper, dict]:  # type: ignore[type-arg]
+    scraper = PowercutScraper(
+        "https://t.me/s/test",
+        logger=LOGGER,
+        session=FakeSession(page(*widgets)),  # type: ignore[arg-type]
+        **kwargs,  # type: ignore[arg-type]
+    )
+    return scraper, scraper.scrape_messages()
+
+
+def today_key() -> str:
+    return kyiv_today().strftime("%d.%m.%Y")
+
+
+class TestScrapeMessages:
+    def test_full_schedule_for_today(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        _, schedules = scrape(message_widget(full_schedule_text(label), hours_ago(3)))
+        assert set(schedules) == {today_key()}
+        assert len(schedules[today_key()]) == 12
+        assert schedules[today_key()][1.1] == ["07:00-10:00"]
+
+    def test_latest_full_schedule_wins(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        _, schedules = scrape(
+            message_widget(full_schedule_text(label, "07:00-10:00"), hours_ago(5)),
+            message_widget(full_schedule_text(label, "08:00-11:00"), hours_ago(2)),
+        )
+        assert schedules[today_key()][3.2] == ["08:00-11:00"]
+
+    def test_past_dates_are_ignored(self) -> None:
+        yesterday = ukrainian_date(kyiv_today() - timedelta(days=1))
+        _, schedules = scrape(message_widget(full_schedule_text(yesterday), hours_ago(30)))
+        assert schedules == {}
+
+    def test_other_city_is_ignored(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        text = "м. Павлоград\n" + full_schedule_text(label)
+        _, schedules = scrape(message_widget(text, hours_ago(1)))
+        assert schedules == {}
+
+    def test_date_defaults_to_post_date(self) -> None:
+        text = full_schedule_text("сьогодні")
+        _, schedules = scrape(message_widget(text, hours_ago(0)))
+        assert today_key() in schedules
+
+    def test_partial_update_replaces_its_time_range(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        update = f"Зміни на {label} з 12:00 до 24:00\n🔹 Черга 1.1\n13:00-15:00"
+        _, schedules = scrape(
+            message_widget(full_schedule_text(label, "07:00-10:00"), hours_ago(6)),
+            message_widget(update, hours_ago(1)),
+        )
+        assert schedules[today_key()][1.1] == ["07:00-10:00", "13:00-15:00"]
+        assert schedules[today_key()][1.2] == ["07:00-10:00"]
+
+    def test_modification_after_base_schedule_is_applied(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        extra = f"На {label} з 01:00 до 03:00 додатково застосовується відключення черги 2.1"
+        _, schedules = scrape(
+            message_widget(full_schedule_text(label), hours_ago(6)),
+            message_widget(extra, hours_ago(1)),
+        )
+        assert schedules[today_key()][2.1] == ["01:00-03:00", "07:00-10:00"]
+
+    def test_modification_before_base_schedule_is_ignored(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        extra = f"На {label} з 01:00 до 03:00 додатково застосовується відключення черги 2.1"
+        _, schedules = scrape(
+            message_widget(extra, hours_ago(6)),
+            message_widget(full_schedule_text(label), hours_ago(1)),
+        )
+        assert schedules[today_key()][2.1] == ["07:00-10:00"]
+
+    def test_custom_schedule_is_collected(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        text = (
+            f"📢 Шановні мешканці м. Дніпро! На {label} діє окремий графік.\n"
+            "📌 1 черга:\n✔️ 00:00 - 02:00;\n📌 2 черга:\n✔️ 02:00 - 06:00;"
+        )
+        scraper, _ = scrape(message_widget(text, hours_ago(1)))
+        ((_, queues),) = scraper.custom_schedules.values()
+        assert queues == {1: ["00:00-02:00"], 2: ["02:00-06:00"]}
+
+
+class TestGenerateJson:
+    def test_json_matches_schedule(self) -> None:
+        label = ukrainian_date(kyiv_today())
+        scraper, schedules = scrape(message_widget(full_schedule_text(label), hours_ago(2)))
+        doc = scraper.generate_json(schedules)
+        ((_, day),) = doc["fact"]["data"].items()
+        assert day["GPV4.2"]["8"] == "no"
+        assert day["GPV4.2"]["12"] == "yes"
