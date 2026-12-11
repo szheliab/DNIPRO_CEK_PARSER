@@ -90,6 +90,15 @@ tests/                     # pytest (also runs the original unittest modules)
 └── tests.yml              # lint, type check, tests on push / PR
 ```
 
+## Message dates
+
+- A message belongs to the first "<day> <month>" date in its text ("ГПВ 11 ГРУДНЯ"); other
+  "<number> <word>" pairs ("через 15 хвилин") are skipped, and so are impossible dates
+  ("31 листопада"). Without a date the message belongs to the day it was posted.
+- The year is the Kyiv year; a month before the current one means next year.
+- When the schedule message of a day has scrolled off the channel page, an additional outage
+  posted later is added to that day's saved hours in `out/cek.json` instead of replacing them.
+
 ## Cancellations
 
 A message like "скасовано відключення черги 3.1" removes the **current** outage slot of that

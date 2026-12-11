@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+import pytest
+
+from cek_parser import scraper as scraper_module
+from cek_parser.constants import KYIV_TZ
 from cek_parser.scraper import PowercutScraper
 
 from .helpers import (
@@ -181,6 +185,19 @@ class TestModificationOrder:
         assert schedules[today_key()][2.1] == ["18:00-20:00"]
 
 
+class TestNewYearNight:
+    def test_year_comes_from_kyiv_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 23:00 UTC on 31.12 is already 01:00 on 1 January in Kyiv
+        new_year = datetime(2027, 1, 1, 1, 0, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(scraper_module, "kyiv_now", lambda: new_year)
+        scraper = PowercutScraper(
+            "https://t.me/s/test",
+            logger=LOGGER,
+            session=FakeSession(page()),  # type: ignore[arg-type]
+        )
+        assert scraper.current_year == 2027
+
+
 class TestPhantomDays:
     def test_cancellation_posted_today_for_tomorrow_creates_no_day(self) -> None:
         today = kyiv_today()
@@ -253,3 +270,45 @@ class TestCancellationRules:
             "10:00-19:00",
             "20:00-23:00",
         ]
+
+
+class TestOrphanAdditional:
+    def test_additional_without_schedule_message_keeps_saved_outages(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        key = str(int(today.timestamp()))
+        # The day's schedule message has scrolled off the page; the saved JSON has it
+        saved = {
+            "regionId": "dnipro",
+            "fact": {"data": {key: {"GPV2.1": {str(h): "yes" for h in range(1, 25)}}}},
+            "lastUpdateStatus": {},
+        }
+        for hour in (9, 10, 11, 12, 19, 20, 21, 22):  # 08:00-12:00 and 18:00-22:00
+            saved["fact"]["data"][key]["GPV2.1"][str(hour)] = "no"
+        saved["fact"]["data"][key]["GPV2.1"]["17"] = "second"  # 16:30-17:00
+
+        additional = f"{label}: з 14:00 до 16:00 додатково застосовується відключення черги 2.1"
+        scraper, schedules = scrape(message_widget(additional, today.replace(hour=13)))
+        assert schedules[today_key()][2.1] == ["14:00-16:00"]
+
+        hours = scraper.generate_json(schedules, saved)["fact"]["data"][key]["GPV2.1"]
+        outage = {hour: state for hour, state in hours.items() if state != "yes"}
+        assert outage == {
+            **{str(h): "no" for h in (9, 10, 11, 12, 15, 16, 19, 20, 21, 22)},
+            "17": "second",
+        }
+
+    def test_schedule_message_on_the_page_still_replaces_saved_hours(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        key = str(int(today.timestamp()))
+        saved = {
+            "regionId": "dnipro",
+            "fact": {"data": {key: {"GPV1.1": {str(h): "no" for h in range(1, 25)}}}},
+            "lastUpdateStatus": {},
+        }
+        scraper, schedules = scrape(
+            message_widget(full_schedule_text(label, "07:00-10:00"), today.replace(hour=1))
+        )
+        hours = scraper.generate_json(schedules, saved)["fact"]["data"][key]["GPV1.1"]
+        assert [hour for hour, state in hours.items() if state != "yes"] == ["8", "9", "10"]

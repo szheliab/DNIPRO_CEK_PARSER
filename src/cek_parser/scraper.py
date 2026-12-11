@@ -25,7 +25,7 @@ from .modifications_apply import ANNOUNCED_AT, announcement_clock
 from .parsing import dates, partial, telegram
 from .parsing.modifications import extract_modifications
 from .parsing.schedules import extract_all_schedules, extract_queue_numbers
-from .timeutils import kyiv_midnight
+from .timeutils import kyiv_midnight, kyiv_now
 from .types import (
     CustomSchedules,
     DaySchedules,
@@ -60,8 +60,11 @@ class PowercutScraper:
         self.session = session or create_session_with_retries()
         # date -> (message timestamp, {queue: slots}) for custom schedules
         self.custom_schedules: CustomSchedules = {}
+        # Dates built only from modifications (their schedule message is off the page)
+        self.orphan_dates: set[str] = set()
         self.months_uk = MONTHS_UK
-        self.current_year = datetime.now().year
+        # Kyiv year: on New Year's night the runner's UTC clock is still in the old year
+        self.current_year = kyiv_now().year
 
         # Default range: today .. tomorrow
         today = kyiv_midnight()
@@ -160,6 +163,7 @@ class PowercutScraper:
             self.region_id,
             self.logger,
             existing_data,
+            merge_dates=getattr(self, "orphan_dates", set()),
         )
 
     # --- scraping ---------------------------------------------------------------------
@@ -288,7 +292,10 @@ class PowercutScraper:
         """Modifications of a date without any schedule message.
 
         Only an additional outage can add data to such a day; the day is created only then.
+        Such a day is merged into the saved document rather than replacing it (see
+        ``document.generate_json``): its schedule message has usually scrolled off the page.
         """
+        self.orphan_dates.clear()
         for date, day_operations in operations.items():
             if date in all_schedules:
                 continue
@@ -296,6 +303,7 @@ class PowercutScraper:
             replay(day, 0, (), day_operations, date, self.logger)
             if day:
                 all_schedules[date] = day
+                self.orphan_dates.add(date)
 
     def _combine_slots(self, all_schedules: DaySchedules) -> None:
         for date, queues_schedules in all_schedules.items():

@@ -9,8 +9,12 @@ from ..timeutils import normalize_end_time
 from ..types import Modification
 from .schedules import extract_queue_numbers
 
+# Queue list joined by commas, spaces or the conjunctions "та" / "і"
+_JOINED_QUEUES = r"((?:[\d.,\s]|\b(?:та|і)\b)+)"
+
 _PROLONG_PATTERN = re.compile(
-    r"до\s(\d{2}:\d{2})\sподовжен[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+([\d.,\s]+)",
+    r"до\s(\d{2}:\d{2})\sподовжен[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+"
+    + _JOINED_QUEUES,
     re.IGNORECASE,
 )
 
@@ -81,8 +85,8 @@ _CANCEL_PATTERN = re.compile(
     # Queue list may join numbers with commas, spaces or the conjunctions "та" / "і";
     # an optional window ("з 18:00 до 20:00") names exactly what is cancelled
     r"скасован[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+"
-    r"((?:[\d.,\s]|\b(?:та|і)\b)+)"
-    rf"(?:[-–—,]?\s*з\s+({_CLOCK})\s+(?:до|по)\s+({_CLOCK}))?",
+    + _JOINED_QUEUES
+    + rf"(?:[-–—,]?\s*з\s+({_CLOCK})\s+(?:до|по)\s+({_CLOCK}))?",
     re.IGNORECASE,
 )
 

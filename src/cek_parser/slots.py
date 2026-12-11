@@ -50,6 +50,37 @@ def create_default_hours() -> dict[str, str]:
     return {str(i): "yes" for i in range(1, 25)}
 
 
+# Outage in the (first, second) half of an hour, for the definite states
+_HALVES = {
+    "yes": (False, False),
+    "first": (True, False),
+    "second": (False, True),
+    "no": (True, True),
+}
+_STATE_OF_HALVES = {halves: state for state, halves in _HALVES.items()}
+
+
+def merge_hours(existing: dict[str, str], added: dict[str, str]) -> dict[str, str]:
+    """Per-hour union of two outage schedules (an outage in either one is kept).
+
+    States other than ``yes/no/first/second`` (e.g. ``maybe``) are kept unless the
+    other schedule has a definite outage in that hour.
+    """
+    merged = dict(existing)
+    for hour, state in added.items():
+        old = merged.get(hour, "yes")
+        if old in _HALVES and state in _HALVES:
+            first = _HALVES[old][0] or _HALVES[state][0]
+            second = _HALVES[old][1] or _HALVES[state][1]
+            merged[hour] = _STATE_OF_HALVES[(first, second)]
+        elif state in _HALVES:  # definite outage over e.g. "maybe"
+            if state != "yes":
+                merged[hour] = state
+        elif old == "yes":  # e.g. "maybe" over no outage
+            merged[hour] = state
+    return merged
+
+
 def create_hours_from_schedules(time_slots: list[str]) -> dict[str, str]:
     """Per-hour states (keys ``"1".."24"``) for slots like ``["07:00-10:00"]``.
 

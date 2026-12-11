@@ -13,6 +13,7 @@ from cek_parser.slots import (
     create_default_hours,
     create_hours_from_schedules,
     get_queue_key,
+    merge_hours,
 )
 from cek_parser.validation import validate_json_structure
 
@@ -65,6 +66,25 @@ class TestHours:
     def test_to_midnight(self) -> None:
         hours = create_hours_from_schedules(["22:00-24:00"])
         assert hours["23"] == hours["24"] == "no"
+
+
+class TestMergeHours:
+    @pytest.mark.parametrize(
+        ("old", "new", "expected"),
+        [
+            ("yes", "no", "no"),
+            ("no", "yes", "no"),
+            ("first", "second", "no"),
+            ("first", "first", "first"),
+            ("yes", "second", "second"),
+            ("maybe", "first", "first"),
+            ("maybe", "yes", "maybe"),
+        ],
+    )
+    def test_union_per_hour(self, old: str, new: str, expected: str) -> None:
+        existing = create_default_hours() | {"5": old}
+        added = create_default_hours() | {"5": new}
+        assert merge_hours(existing, added) == create_default_hours() | {"5": expected}
 
 
 class TestDocument:

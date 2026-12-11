@@ -47,6 +47,26 @@ class TestExtractDate:
     def test_no_date(self) -> None:
         assert dates.extract_date("без дати", 2026, LOGGER) is None
 
+    def test_number_before_the_date_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        december = datetime(2026, 12, 10, 12, 0, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(dates, "kyiv_now", lambda: december)
+        text = "Через 15 хвилин зміни в ГПВ 11 ГРУДНЯ"
+        assert dates.extract_date(text, 2026, LOGGER) == "11.12.2026"
+
+    @pytest.mark.parametrize("text", ["31 листопада", "30 лютого", "0 грудня", "45 грудня"])
+    def test_impossible_date_is_ignored(self, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+        december = datetime(2026, 12, 10, 12, 0, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(dates, "kyiv_now", lambda: december)
+        assert dates.extract_date(f"ГПВ на {text}", 2026, LOGGER) is None
+
+    def test_impossible_date_falls_through_to_a_real_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        december = datetime(2026, 12, 10, 12, 0, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(dates, "kyiv_now", lambda: december)
+        text = "31 листопада (помилка), правильно: 11 грудня"
+        assert dates.extract_date(text, 2026, LOGGER) == "11.12.2026"
+
 
 class TestPartialUpdates:
     @pytest.mark.parametrize(
@@ -108,6 +128,24 @@ class TestExtractAllSchedules:
 
     def test_no_schedule(self) -> None:
         assert extract_all_schedules("просто текст") == {}
+
+
+class TestProlongQueueLists:
+    @pytest.mark.parametrize(
+        ("text", "queues"),
+        [
+            ("до 13:00 подовжено відключення черги 1.1", [1.1]),
+            ("до 13:00 подовжено відключення черг 1.1 та 1.2", [1.1, 1.2]),
+            ("до 13:00 подовжено відключення підчерг 1.1, 1.2 і 2.1", [1.1, 1.2, 2.1]),
+        ],
+    )
+    def test_prolong_captures_all_queues(self, text: str, queues: list[float]) -> None:
+        from cek_parser.parsing.modifications import extract_modifications
+
+        mods = extract_modifications(text, LOGGER)
+        assert [(q, t) for q, mod_type, t in mods if mod_type == "prolong"] == [
+            (queue, "13:00") for queue in queues
+        ]
 
 
 class TestCancelQueueLists:

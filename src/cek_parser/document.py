@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from .constants import ALL_KNOWN_QUEUES, DATE_FORMAT, KYIV_TZ
@@ -12,6 +13,7 @@ from .slots import (
     create_default_hours,
     create_hours_from_schedules,
     get_queue_key,
+    merge_hours,
 )
 from .timeutils import kyiv_midnight, kyiv_now
 from .types import CustomSchedules, DaySchedules, Document
@@ -172,11 +174,15 @@ def generate_json(
     region_id: str,
     logger: logging.Logger,
     existing_data: Document | None = None,
+    merge_dates: Collection[str] = (),
 ) -> Document:
     """Merge ``schedules`` into ``existing_data`` (or a fresh document) for ALL queues.
 
     Args:
         schedules: ``{"DD.MM.YYYY": {queue_number: [time slots]}}``.
+        merge_dates: dates whose schedules hold only additional outages (no schedule
+            message on the page): their outages are added to the saved hours of the
+            queue instead of replacing them.
     """
     data = existing_data if existing_data else create_json_structure(region_id)
     data = cleanup_old_data(data, logger)
@@ -195,7 +201,15 @@ def generate_json(
         day = data["fact"]["data"].setdefault(timestamp_key, {})
 
         for queue_number, time_slots in queues_schedules.items():
-            day[get_queue_key(queue_number)] = create_hours_from_schedules(time_slots)
+            queue_key = get_queue_key(queue_number)
+            hours = create_hours_from_schedules(time_slots)
+            if date_str in merge_dates and queue_key in day:
+                hours = merge_hours(day[queue_key], hours)
+                logger.info(
+                    f"Added outages to the saved schedule of {queue_key} on {date_str} "
+                    "(its schedule message is no longer on the page)"
+                )
+            day[queue_key] = hours
 
         # Queues without any outage that day: all hours "yes"
         for queue_key in ALL_KNOWN_QUEUES:
