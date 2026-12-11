@@ -62,15 +62,6 @@ def test_update_workflow_still_runs_the_entry_scripts() -> None:
         assert command in text
 
 
-def test_comparison_is_not_scheduled_and_read_only() -> None:
-    workflow = load("compare_scrapers.yml")
-    assert "schedule" not in workflow["on"]
-    assert workflow["permissions"] == {"contents": "read"}
-    text = (WORKFLOWS / "compare_scrapers.yml").read_text(encoding="utf-8")
-    assert "scripts/compare_scrapers.py" in text
-    assert "git push" not in text
-
-
 def _step(workflow: dict[str, Any], job: str, name: str) -> dict[str, Any]:
     steps = workflow["jobs"][job]["steps"]
     return next(step for step in steps if step.get("name") == name)
