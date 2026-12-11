@@ -78,11 +78,19 @@ _RANGE_FIRST_CONTINUATION_PATTERN = re.compile(
 )
 
 _CANCEL_PATTERN = re.compile(
-    # Queue list may join numbers with commas, spaces or the conjunctions "та" / "і"
+    # Queue list may join numbers with commas, spaces or the conjunctions "та" / "і";
+    # an optional window ("з 18:00 до 20:00") names exactly what is cancelled
     r"скасован[оа]\s+(?:відключення\s+)?(?:під)?(?:черг|груп)[аиуіоє]?\s+"
-    r"((?:[\d.,\s]|\b(?:та|і)\b)+)",
+    r"((?:[\d.,\s]|\b(?:та|і)\b)+)"
+    rf"(?:[-–—,]?\s*з\s+({_CLOCK})\s+(?:до|по)\s+({_CLOCK}))?",
     re.IGNORECASE,
 )
+
+
+def _pad_clock(clock: str) -> str:
+    """``9:00`` -> ``09:00``."""
+    hours, minutes = clock.split(":")
+    return f"{int(hours):02d}:{minutes}"
 
 
 def extract_modifications(message: str, logger: logging.Logger) -> list[Modification]:
@@ -223,10 +231,19 @@ def extract_modifications(message: str, logger: logging.Logger) -> list[Modifica
 
     # Pattern for cancellation: "скасовано відключення черги 3.1" or "скасовано відключення групи 3.1"
     for match in _CANCEL_PATTERN.finditer(message):
-        queues_str = match.group(1)
+        queues_str, window_start, window_end = match.groups()
         queue_numbers = extract_queue_numbers(queues_str)
+        if window_start and window_end:
+            # "скасовано ... черги 3.1 з 18:00 до 20:00": exactly that window
+            start = _pad_clock(window_start)
+            window = f"{start}-{normalize_end_time(start, _pad_clock(window_end))}"
+        else:
+            window = None
         for queue in queue_numbers:
-            modifications.append((queue, "cancel", "00:00"))
-            logger.info(f"Found cancellation for queue {queue}")
+            # Without a window the slot is chosen by the posting time (see the scraper)
+            modifications.append((queue, "cancel", window or "00:00"))
+            logger.info(
+                f"Found cancellation for queue {queue}" + (f" ({window})" if window else "")
+            )
 
     return modifications

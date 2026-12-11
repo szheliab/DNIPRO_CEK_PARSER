@@ -8,6 +8,7 @@ import pytest
 
 from cek_parser.constants import KYIV_TZ
 from cek_parser.modifications_apply import (
+    BEFORE_DAY,
     announcement_clock,
     apply_modifications,
     modify_time_slots,
@@ -58,8 +59,8 @@ class TestAnnouncementClock:
     def test_posted_on_the_day(self) -> None:
         assert announcement_clock(DATE, at("12:10")) == "12:10"
 
-    def test_posted_the_day_before_means_start_of_day(self) -> None:
-        assert announcement_clock(DATE, at("22:00", "09.12.2026")) == "00:00"
+    def test_posted_the_day_before_has_no_clock_time(self) -> None:
+        assert announcement_clock(DATE, at("22:00", "09.12.2026")) == BEFORE_DAY
 
     def test_unpadded_date_key(self) -> None:
         posted = at("12:10", "05.12.2026")
@@ -69,7 +70,7 @@ class TestAnnouncementClock:
         assert announcement_clock(DATE, at("01:00", "11.12.2026")) is None
 
     def test_unknown_post_time(self) -> None:
-        assert announcement_clock(DATE, None) == "00:00"
+        assert announcement_clock(DATE, None) == BEFORE_DAY
 
 
 class TestProlongAndEarlyStart:
@@ -164,9 +165,9 @@ class TestCancelSameDay:
     def test_cancel_posted_on_the_day_keeps_its_clock(self) -> None:
         assert announcement_clock(DATE, at("12:10"), same_day_only=True) == "12:10"
 
-    def test_prolong_posted_before_the_day_still_means_start_of_day(self) -> None:
+    def test_prolong_posted_before_the_day_has_no_clock_time(self) -> None:
         posted = at("12:00", date="09.12.2026")
-        assert announcement_clock(DATE, posted) == "00:00"
+        assert announcement_clock(DATE, posted) == BEFORE_DAY
 
 
 class TestNoPhantomDays:
@@ -199,3 +200,57 @@ class TestEarlyStartTooFar:
         assert modify_time_slots(["08:00-10:00"], "early_start", "07:15", DATE, 2.1, LOGGER) == [
             "07:15-10:00"
         ]
+
+
+class TestCancelWindow:
+    def test_window_removes_exactly_that_part(self) -> None:
+        slots = ["08:00-10:00", "12:00-16:00"]
+        result = modify_time_slots(slots, "cancel", "12:00-14:00", DATE, 1.1, LOGGER)
+        assert result == ["08:00-10:00", "14:00-16:00"]
+
+    def test_window_hits_the_named_slot_not_the_current_one(self) -> None:
+        """Posted at 09:00 about 18:00-20:00: the 08:00-10:00 outage stays."""
+        slots = ["08:00-10:00", "18:00-20:00"]
+        result = modify_time_slots(slots, "cancel", "18:00-20:00", DATE, 3.1, LOGGER)
+        assert result == ["08:00-10:00"]
+
+    def test_window_without_outage_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        slots = ["08:00-10:00"]
+        with caplog.at_level("WARNING"):
+            result = modify_time_slots(slots, "cancel", "18:00-20:00", DATE, 3.1, LOGGER)
+        assert result == slots
+        assert "no outage in that window" in caplog.text
+
+
+class TestRepeatedCancel:
+    SLOTS = ("12:00-16:00", "20:00-24:00")
+
+    def test_repeat_does_not_remove_the_next_outage(self) -> None:
+        cancelled: list[str] = []
+        first = modify_time_slots(
+            list(self.SLOTS), "cancel", "12:10", DATE, 3.1, LOGGER, cancelled=cancelled
+        )
+        assert first == ["20:00-23:59"]
+        again = modify_time_slots(first, "cancel", "12:40", DATE, 3.1, LOGGER, cancelled=cancelled)
+        assert again == ["20:00-23:59"]
+
+    def test_later_cancellation_of_another_slot_still_applies(self) -> None:
+        cancelled: list[str] = []
+        first = modify_time_slots(
+            list(self.SLOTS), "cancel", "12:10", DATE, 3.1, LOGGER, cancelled=cancelled
+        )
+        second = modify_time_slots(first, "cancel", "20:30", DATE, 3.1, LOGGER, cancelled=cancelled)
+        assert second == []
+
+    def test_batch_api_tracks_repeats_per_queue(self) -> None:
+        schedules = {DATE: {3.1: list(self.SLOTS)}}
+        mods = {DATE: {3.1: ["MOD:cancel:12:10", "MOD:cancel:12:40"]}}
+        apply_modifications(schedules, mods, LOGGER)
+        assert schedules[DATE][3.1] == ["20:00-23:59"]
+
+
+class TestProlongBeforeTheDay:
+    def test_extends_latest_slot_before_new_end_not_the_midnight_one(self) -> None:
+        slots = ["00:00-06:00", "10:00-16:30", "20:00-23:59"]
+        result = modify_time_slots(slots, "prolong", f"19:00@{BEFORE_DAY}", DATE, 4.1, LOGGER)
+        assert result == ["00:00-06:00", "10:00-19:00", "20:00-23:59"]

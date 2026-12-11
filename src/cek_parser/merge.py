@@ -24,7 +24,7 @@ class Operation(NamedTuple):
     apply: Callable[[Schedules], None]
 
 
-def _trim_slots(
+def trim_slots(
     slots: list[str],
     date: str,
     time_range: tuple[str, str],
@@ -74,6 +74,9 @@ def _trim_slots(
     return kept
 
 
+_trim_slots = trim_slots  # former private name, kept for existing imports
+
+
 def _apply_partial_update(
     merged: Schedules, partial: Message, date: str, logger: logging.Logger
 ) -> None:
@@ -82,7 +85,7 @@ def _apply_partial_update(
         logger.info(f"Applying partial update for time range {time_range[0]}-{time_range[1]}")
         for queue_num, update_slots in partial["schedules"].items():
             merged.setdefault(queue_num, [])
-            filtered = _trim_slots(merged[queue_num], date, time_range, queue_num, logger)
+            filtered = trim_slots(merged[queue_num], date, time_range, queue_num, logger)
             merged[queue_num] = filtered + update_slots
     else:
         logger.warning("Partial update without time range - applying to full day")

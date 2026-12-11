@@ -100,10 +100,16 @@ nothing is changed.
   the scraper runs.
 - A cancellation only applies when it was posted on the day it refers to. A cancellation
   posted on another day, or with an unknown post time, is ignored.
+- A cancellation naming its window ("скасовано відключення черги 3.1 з 18:00 до 20:00")
+  removes exactly that window, and also applies when posted the day before.
+- A repeated cancellation of the same outage (a repost) changes nothing; it does not
+  remove the next outage.
 - An ordinary slot ends exclusively: a cancellation posted at 10:00 does not remove the
   `08:00-10:00` slot, but the next one. Slots ending at midnight still count at their end.
 - Several queues may be listed with commas or "та"/"і" (for example "черги 1.1 та 1.2").
 - Modifications of the same outage are replayed in the order the messages were posted.
+- A prolongation posted before its day extends the latest slot that starts before the new
+  end (there is no slot in progress yet).
 
 ## Weekly history squash
 

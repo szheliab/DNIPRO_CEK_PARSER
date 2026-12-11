@@ -169,7 +169,7 @@ class ExtractModificationsTest(unittest.TestCase):
         cancellation = "скасовано відключення черги 1.1 - з 12:00 до 14:00"
         self.assertEqual(
             self.scraper.extract_modifications(cancellation),
-            [(1.1, "cancel", "00:00")],
+            [(1.1, "cancel", "12:00-14:00")],
         )
         addition = (
             "з 00:00 до 5:00 додатково застосовуються відлючення черги "
@@ -183,7 +183,7 @@ class ExtractModificationsTest(unittest.TestCase):
                 self.assertEqual(
                     set(self.scraper.extract_modifications(message)),
                     {
-                        (1.1, "cancel", "00:00"),
+                        (1.1, "cancel", "12:00-14:00"),
                         (5.1, "additional", "00:00-05:00"),
                         (5.2, "additional", "01:30-05:00"),
                     },

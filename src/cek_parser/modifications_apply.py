@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 
 from .constants import DATE_FORMAT, EARLY_START_MAX_GAP, KYIV_TZ
+from .merge import trim_slots
 from .slots import combine_time_slots
 from .timeutils import parse_slot_time
 from .types import DaySchedules
@@ -15,6 +16,13 @@ Schedules = DaySchedules
 
 ANNOUNCED_AT = "@"
 """Separates a prolongation's new end from the time it was announced: ``13:00@11:50``."""
+
+BEFORE_DAY = "before"
+"""Announcement "time" of a message posted before the day it refers to (or at an unknown time).
+
+There is no slot "in progress" then; a prolongation falls back to the latest slot that
+starts before its new end.
+"""
 
 
 def announcement_clock(
@@ -26,7 +34,8 @@ def announcement_clock(
     the scraper runs (it re-reads the channel every few minutes, so a run-time choice
     drifts to later slots as the day goes on). A message posted before ``date``
     refers to the start of the day; one posted after ``date`` is ignored (``None``).
-    Unknown post time counts as the start of the day.
+    A message posted before ``date``, or at an unknown time, gives ``BEFORE_DAY``; one
+    posted after ``date`` is ignored (``None``).
 
     With ``same_day_only`` (used for cancellations) only a message posted on ``date``
     itself counts: a cancellation posted on another day, or with an unknown post time,
@@ -36,10 +45,10 @@ def announcement_clock(
     if same_day_only and (posted is None or posted.astimezone(KYIV_TZ).date() != schedule_day):
         return None
     if posted is None:
-        return "00:00"
+        return BEFORE_DAY
     posted_day = posted.astimezone(KYIV_TZ).date()
     if posted_day < schedule_day:
-        return "00:00"
+        return BEFORE_DAY
     if posted_day > schedule_day:
         return None
     return posted.astimezone(KYIV_TZ).strftime("%H:%M")
@@ -73,14 +82,22 @@ def modify_time_slots(
     queue_num: float | None,
     logger: logging.Logger,
     now: datetime | None = None,
+    cancelled: list[str] | None = None,
 ) -> list[str]:
     """Return ``time_slots`` changed by a ``prolong``, ``early_start`` or ``cancel``.
 
     ``mod_time`` is the new end (prolong), the new start (early_start) or, for cancel,
     the clock time the cancellation was announced (see ``announcement_clock``).
     A prolongation may carry its announcement time as ``"13:00@11:50"``; it then extends
-    the slot in progress (or ended within 2 h) at that time. Without it, ``now`` (Kyiv
-    time, default: current time) is used.
+    the slot in progress (or ended within 2 h) at that time; announced ``BEFORE_DAY`` it
+    extends the latest slot that starts before the new end. Without an announcement time,
+    ``now`` (Kyiv time, default: current time) is used.
+
+    A cancellation is either a clock time (the slot in progress then, or the next one) or
+    an explicit window ``"18:00-20:00"`` (exactly that part is removed). ``cancelled``
+    collects the slots removed by clock-time cancellations of this queue; a later
+    cancellation whose slot is already among them changes nothing (a repeated
+    announcement must not remove the next outage too).
     """
     if not time_slots:
         if mod_type == "early_start":
@@ -94,14 +111,17 @@ def modify_time_slots(
     queue_str = f" for queue {queue_num}" if queue_num else ""
 
     if mod_type == "prolong":
+        announced = None
         if ANNOUNCED_AT in mod_time:
             mod_time, announced = mod_time.split(ANNOUNCED_AT, 1)
-            current_time = parse_slot_time(date, announced)
+            if announced != BEFORE_DAY:
+                current_time = parse_slot_time(date, announced)
         # Find which slot to prolong
         # Strategy: the slot that is ongoing or the one that ended most recently
         slot_to_modify = None
 
-        for idx, slot in enumerate(time_slots):
+        # Announced before the day: nothing is in progress yet, use the fallback below
+        for idx, slot in enumerate(time_slots if announced != BEFORE_DAY else []):
             start_time_str, end_time_str = slot.split("-")
             try:
                 slot_start = datetime.strptime(f"{date} {start_time_str}", "%d.%m.%Y %H:%M")
@@ -200,17 +220,43 @@ def modify_time_slots(
             f"{time_slots[slot_to_modify]} → {modified[slot_to_modify]}"
         )
 
+    elif mod_type == "cancel" and "-" in mod_time:
+        # Explicit window: remove exactly that part of the outages
+        window_start, window_end = mod_time.split("-")
+        modified = trim_slots(
+            time_slots, date, (window_start, window_end), queue_num or 0.0, logger
+        )
+        if combine_time_slots(date, modified) == combine_time_slots(date, time_slots):
+            logger.warning(
+                f"Cannot apply cancellation of {mod_time}{queue_str} on {date}: "
+                "no outage in that window"
+            )
+        else:
+            logger.debug(f"  Cancelled {mod_time}{queue_str}")
+
     elif mod_type == "cancel":
-        # Cancel the slot in progress when the message was posted or, failing that, the next one
-        slot_to_modify = _find_current_slot(time_slots, date, mod_time)
-        if slot_to_modify is None:
+        # Cancel the slot in progress when the message was posted or, failing that, the next
+        # one. Slots already cancelled still count, so a repeated cancellation finds the
+        # slot it was about and does not move on to the next outage.
+        already = [slot for slot in (cancelled or []) if slot not in time_slots]
+        pool = time_slots + already
+        target = _find_current_slot(pool, date, mod_time)
+        if target is None:
             logger.warning(
                 f"Cannot apply cancellation at {mod_time}{queue_str} on {date}: "
                 "no current or upcoming slot"
             )
             return time_slots
+        if target >= len(time_slots):
+            logger.info(
+                f"Cancellation at {mod_time}{queue_str} on {date}: "
+                f"slot {pool[target]} is already cancelled"
+            )
+            return time_slots
         modified = time_slots.copy()
-        removed = modified.pop(slot_to_modify)
+        removed = modified.pop(target)
+        if cancelled is not None:
+            cancelled.append(removed)
         logger.debug(f"  Cancelled slot {removed}{queue_str}")
 
     else:
@@ -226,8 +272,13 @@ def apply_modification(
     queue_num: float,
     mod: str,
     logger: logging.Logger,
+    cancelled: list[str] | None = None,
 ) -> None:
-    """Apply one ``MOD:<type>:<data>`` modification to the schedule ``day`` in place."""
+    """Apply one ``MOD:<type>:<data>`` modification to the schedule ``day`` in place.
+
+    ``cancelled``: slots of this queue removed by earlier cancellations (see
+    ``modify_time_slots``); updated in place.
+    """
     parts = mod.split(":", 2)  # "MOD:prolong:13:00" -> 3 parts
     if len(parts) < 3:
         return
@@ -239,7 +290,9 @@ def apply_modification(
         day[queue_num] = combine_time_slots(date, day[queue_num])
         logger.info(f"Added additional outage {mod_data} to queue {queue_num} on {date}")
     elif queue_num in day:
-        modified = modify_time_slots(day[queue_num], mod_type, mod_data, date, queue_num, logger)
+        modified = modify_time_slots(
+            day[queue_num], mod_type, mod_data, date, queue_num, logger, cancelled=cancelled
+        )
         day[queue_num] = modified
         logger.info(f"Applied {mod_type} modification to queue {queue_num} on {date}: {modified}")
     elif mod_type == "early_start":
@@ -262,7 +315,8 @@ def apply_modifications(
     for date, queue_mods in modifications.items():
         day = schedules.get(date, {})
         for queue_num, mod_list in queue_mods.items():
+            cancelled: list[str] = []
             for mod in mod_list:
-                apply_modification(day, date, queue_num, mod, logger)
+                apply_modification(day, date, queue_num, mod, logger, cancelled=cancelled)
         if day and date not in schedules:
             schedules[date] = day

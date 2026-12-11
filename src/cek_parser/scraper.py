@@ -319,41 +319,48 @@ class PowercutScraper:
         result: dict[str, list[Operation]] = {}
         for date, mod_list in modifications_by_date.items():
             operations: list[Operation] = []
+            # Slots removed by cancellations, per queue: a repeated cancellation of the
+            # same outage must not remove the next one as well
+            cancelled: dict[float, list[str]] = {}
             # Stable sort: modifications from the same message keep their order
             for queue_num, mod_type, mod_time, msg_timestamp in sorted(
                 mod_list, key=lambda mod: mod[3]
             ):
                 if mod_type in ("cancel", "prolong"):
-                    # The affected slot depends on when the message was posted
+                    # The affected slot depends on when the message was posted. A cancellation
+                    # without a window must be posted on its day; one naming its window
+                    # ("з 18:00 до 20:00") is unambiguous on any day before or on it.
+                    has_window = mod_type == "cancel" and "-" in mod_time
                     posted = (
                         datetime.fromtimestamp(msg_timestamp, tz=KYIV_TZ) if msg_timestamp else None
                     )
-                    announced = announcement_clock(date, posted, same_day_only=mod_type == "cancel")
+                    announced = announcement_clock(
+                        date, posted, same_day_only=mod_type == "cancel" and not has_window
+                    )
                     if announced is None:
                         self.logger.debug(
                             f"Ignoring {mod_type} for queue {queue_num} on {date}: "
                             "not posted on that day"
                         )
                         continue
-                    if mod_type == "cancel":
-                        mod_time = announced
-                    else:
+                    if mod_type == "prolong":
                         mod_time = f"{mod_time}{ANNOUNCED_AT}{announced}"
+                    elif not has_window:
+                        mod_time = announced
                 entry = f"MOD:{mod_type}:{mod_time}"
-                operations.append(
-                    Operation(
-                        msg_timestamp, queue_num, entry, self._operation(date, queue_num, entry)
-                    )
-                )
+                apply = self._operation(date, queue_num, entry, cancelled.setdefault(queue_num, []))
+                operations.append(Operation(msg_timestamp, queue_num, entry, apply))
             result[date] = operations
         return result
 
     def _operation(
-        self, date: str, queue_num: float, entry: str
+        self, date: str, queue_num: float, entry: str, cancelled: list[str]
     ) -> Callable[[dict[float, list[str]]], None]:
         def apply(day: dict[float, list[str]]) -> None:
             if day.get(queue_num):  # slots from partial updates may still be unmerged
                 day[queue_num] = self.combine_time_slots(date, day[queue_num])
-            modifications_apply.apply_modification(day, date, queue_num, entry, self.logger)
+            modifications_apply.apply_modification(
+                day, date, queue_num, entry, self.logger, cancelled=cancelled
+            )
 
         return apply

@@ -193,3 +193,63 @@ class TestPhantomDays:
             message_widget(cancel, today.replace(hour=10)),
         )
         assert set(schedules) == {today_key()}
+
+
+class TestCancellationRules:
+    def _base(self, label: str, slots: str) -> str:
+        return full_schedule_text(label, "00:00-01:00").replace(
+            "🔹 Черга 3.1\n00:00-01:00", f"🔹 Черга 3.1\n{slots}"
+        )
+
+    def test_window_cancels_the_named_outage(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        cancel = f"На {label} скасовано відключення черги 3.1 - з 18:00 до 20:00"
+        _, schedules = scrape(
+            message_widget(
+                self._base(label, "08:00-10:00\n18:00-20:00"), today - timedelta(hours=2)
+            ),
+            message_widget(cancel, today.replace(hour=9)),
+        )
+        assert schedules[today_key()][3.1] == ["08:00-10:00"]
+
+    def test_window_cancellation_posted_the_day_before_applies(self) -> None:
+        today = kyiv_today()
+        tomorrow = today + timedelta(days=1)
+        label = ukrainian_date(tomorrow)
+        cancel = f"На {label} скасовано відключення черги 3.1 з 18:00 до 20:00"
+        _, schedules = scrape(
+            message_widget(self._base(label, "08:00-10:00\n18:00-20:00"), today.replace(hour=1)),
+            message_widget(cancel, today.replace(hour=2)),
+        )
+        assert schedules[tomorrow.strftime("%d.%m.%Y")][3.1] == ["08:00-10:00"]
+
+    def test_repeated_cancellation_removes_one_outage(self) -> None:
+        today = kyiv_today()
+        label = ukrainian_date(today)
+        cancel = f"На {label} скасовано відключення черги 3.1"
+        _, schedules = scrape(
+            message_widget(
+                self._base(label, "12:00-16:00\n20:00-23:00"), today - timedelta(hours=2)
+            ),
+            message_widget(cancel, today.replace(hour=12, minute=10)),
+            message_widget(cancel, today.replace(hour=12, minute=40)),
+        )
+        assert schedules[today_key()][3.1] == ["20:00-23:00"]
+
+    def test_prolongation_posted_the_day_before_skips_the_midnight_slot(self) -> None:
+        today = kyiv_today()
+        tomorrow = today + timedelta(days=1)
+        label = ukrainian_date(tomorrow)
+        prolong = f"Повідомляємо про зміни в ГПВ {label}, черга 3.1 подовжена до 19:00"
+        _, schedules = scrape(
+            message_widget(
+                self._base(label, "00:00-06:00\n10:00-16:30\n20:00-23:00"), today.replace(hour=1)
+            ),
+            message_widget(prolong, today.replace(hour=2)),
+        )
+        assert schedules[tomorrow.strftime("%d.%m.%Y")][3.1] == [
+            "00:00-06:00",
+            "10:00-19:00",
+            "20:00-23:00",
+        ]
