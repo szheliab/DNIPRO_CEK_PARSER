@@ -33,3 +33,13 @@ wheels/
 # OS
 .DS_Store
 Thumbs.db
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Runtime logs
+logs/

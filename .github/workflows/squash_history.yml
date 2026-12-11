@@ -1,0 +1,113 @@
+name: Squash history weekly
+
+# Replaces the whole history of the default branch with ONE commit holding the current
+# tree, so the repository does not grow forever (schedule PNGs are committed every few
+# minutes). Old commits become unreachable; there is no backup tag on purpose, because a
+# tag would keep the old objects alive.
+#
+# Requires:
+#   * the default branch must accept force pushes (no branch protection / ruleset blocking
+#     non-fast-forward updates);
+#   * the new root commit contains .github/workflows/*. A push made with GITHUB_TOKEN may be
+#     refused for touching workflow files; in that case add a repository secret
+#     SQUASH_TOKEN (fine-grained PAT for this repo: Contents read/write + Workflows
+#     read/write). It is used instead of GITHUB_TOKEN when present.
+#
+# Not in a shared concurrency group with update_schedules.yml on purpose: GitHub cancels a
+# pending run when another run of the same group is queued, so the frequent schedule
+# updates would keep cancelling the squash. Instead this job waits until no update run is
+# active and pushes with --force-with-lease (retrying if an update got in first).
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'   # Sundays 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only build the squashed commit, do not push'
+        type: boolean
+        default: false
+
+concurrency:
+  group: squash-history
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  squash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          # Always the default branch, even when the run was started manually from another
+          # branch: only the default branch is ever squashed.
+          ref: ${{ github.event.repository.default_branch }}
+          # Two commits are enough to know whether there is anything to squash.
+          fetch-depth: 2
+          token: ${{ secrets.SQUASH_TOKEN || github.token }}
+
+      - name: Configure Git
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+
+      - name: Wait for running schedule updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            active="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow update_schedules.yml \
+                        --limit 20 --json status \
+                        --jq '[.[] | select(.status != "completed")] | length')"
+            if [ "$active" -eq 0 ]; then
+              echo "No active update runs"
+              exit 0
+            fi
+            echo "Waiting for $active update run(s) to finish (attempt $attempt)"
+            sleep 30
+          done
+          echo "Update runs still active after 15 minutes; continuing (push is lease-protected)"
+
+      - name: Squash history into a single commit
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch="$BRANCH"
+
+          for attempt in 1 2 3; do
+            git fetch --depth=2 origin "refs/heads/$branch"
+            tip="$(git rev-parse FETCH_HEAD)"
+            if ! git rev-parse --verify -q "$tip^" >/dev/null; then
+              echo "History already has a single commit - nothing to do"
+              exit 0
+            fi
+
+            commit="$(git commit-tree "$(git rev-parse "$tip^{tree}")" \
+                        -m "Squash history - $(date -u +'%Y-%m-%d %H:%M:%S UTC')")"
+            echo "Squashed history up to $tip into $commit"
+
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry run - not pushing"
+              exit 0
+            fi
+
+            # Only overwrite the branch if nobody pushed since we fetched it.
+            if git push --force-with-lease="refs/heads/$branch:$tip" \
+                 origin "$commit:refs/heads/$branch"; then
+              echo "Pushed squashed history"
+              exit 0
+            fi
+            echo "Push rejected (branch moved?), retrying in 30 s"
+            sleep 30
+          done
+          echo "Could not push the squashed history" >&2
+          exit 1
