@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,6 +25,13 @@ LOGGER_NAME = "cek_scraper"
 # A message listing at least this many queues is treated as a "full" schedule
 # (the Dnipro region has 12 queues); fewer queues means a partial update.
 FULL_SCHEDULE_THRESHOLD = 10
+
+EARLY_START_MAX_GAP = timedelta(hours=6)
+"""An "early start" moves a slot only if that slot begins at most this long after the new start.
+
+Real announcements move a slot by 45 min - 3.5 h. "з 00:11 додатково застосовується черга 3.1"
+(no end time) would otherwise stretch a 10:00 slot back by ten hours.
+"""
 
 # All known queues of the Dnipro region; missing ones are filled with "all yes".
 ALL_KNOWN_QUEUES = [

@@ -180,3 +180,22 @@ class TestNoPhantomDays:
         schedules: dict = {}  # type: ignore[type-arg]
         apply_modifications(schedules, {DATE: {1.1: ["MOD:additional:10:00-12:00"]}}, LOGGER)
         assert schedules[DATE] == {1.1: ["10:00-12:00"]}
+
+
+class TestEarlyStartTooFar:
+    def test_far_slot_is_not_stretched_only_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        """'з 00:11 додатково ... черги 3.1' has no end: do not pull the 10:00 slot back."""
+        slots = ["10:00-16:30", "20:00-24:00"]
+        with caplog.at_level("WARNING"):
+            result = modify_time_slots(slots, "early_start", "00:11", DATE, 3.1, LOGGER)
+        assert result == slots
+        assert "Ignoring early start" in caplog.text
+
+    def test_real_announcements_still_move_the_slot(self) -> None:
+        # 3.5 h and 45 min in the real channel history
+        assert modify_time_slots(["22:00-23:59"], "early_start", "18:30", DATE, 3.2, LOGGER) == [
+            "18:30-23:59"
+        ]
+        assert modify_time_slots(["08:00-10:00"], "early_start", "07:15", DATE, 2.1, LOGGER) == [
+            "07:15-10:00"
+        ]

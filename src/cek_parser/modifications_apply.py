@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from .constants import DATE_FORMAT, KYIV_TZ
+from .constants import DATE_FORMAT, EARLY_START_MAX_GAP, KYIV_TZ
 from .slots import combine_time_slots
 from .timeutils import parse_slot_time
 from .types import DaySchedules
@@ -178,6 +178,15 @@ def modify_time_slots(
             logger.warning(
                 f"Cannot apply early start at {mod_time}{queue_str}: "
                 "no slot starts at or after that time"
+            )
+            return time_slots
+
+        assert nearest_start is not None
+        if nearest_start - early_start_time > EARLY_START_MAX_GAP:
+            logger.warning(
+                f"Ignoring early start at {mod_time}{queue_str} on {date}: the nearest slot "
+                f"{time_slots[slot_to_modify]} starts too far after it (more than "
+                f"{EARLY_START_MAX_GAP}); the announcement has no end time"
             )
             return time_slots
 
