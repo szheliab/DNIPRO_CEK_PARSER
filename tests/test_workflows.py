@@ -75,3 +75,9 @@ def test_manual_squash_never_targets_another_branch() -> None:
     squash = _step(workflow, "squash", "Squash history into a single commit")
     assert squash["env"]["BRANCH"] == "${{ github.event.repository.default_branch }}"
     assert "GITHUB_REF_NAME" not in squash["run"]
+
+
+def test_update_pushes_through_the_squash_safe_script() -> None:
+    step = _step(load("update_schedules.yml"), "commit-and-push", "Commit and push changes")
+    assert "push_schedule_update.sh" in step["run"]
+    assert step["env"]["BRANCH"] == "${{ github.ref_name }}"

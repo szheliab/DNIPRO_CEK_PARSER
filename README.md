@@ -134,8 +134,9 @@ the current tree. Notes:
   Contents and Workflows read/write) and the job will use it. `dry_run` does not push, so it
   cannot reveal this - check the first real run;
 - the job waits until no `update_schedules.yml` run is active and pushes with
-  `--force-with-lease`, retrying if an update got in first. An update run that starts during
-  the few seconds of the squash fails its push once; the next run works normally;
+  `--force-with-lease`, retrying if an update got in first. An update run that was already
+  working when the squash landed commits on top of the new history
+  (`.github/scripts/push_schedule_update.sh`);
 - there is intentionally no backup tag - it would keep the old objects (and the size) alive.
   Existing clones must re-clone or `git fetch && git reset --hard origin/main` afterwards.
 
