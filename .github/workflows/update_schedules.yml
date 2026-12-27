@@ -1,0 +1,159 @@
+name: Update Powercut Schedules
+
+on:
+  schedule:
+    - cron: '*/7 * * * *'
+  workflow_dispatch:
+
+jobs:
+  scrape-and-check:
+    runs-on: ubuntu-24.04
+
+    outputs:
+      fact_data_changed: ${{ steps.fact_diff.outputs.changed }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Create output directory
+        run: mkdir -p out
+
+      - name: Run scraper
+        run: |
+          python src/cek_scraper.py \
+            --url https://t.me/s/cek_info \
+            --output out/cek.json \
+            --region dnipro \
+            --log-level DEBUG
+
+      - name: Check if fact data or today changed
+        id: fact_diff
+        run: |
+          set -e
+
+          # Скрейпер не знайшов жодного розкладу → нічого генерувати
+          if [ "$(jq '(.fact.data // {}) | length' out/cek.json)" -eq 0 ]; then
+            echo "fact.data порожнє, пропускаю генерацію зображень"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # First run or missing file → treat as changed
+          if ! git show HEAD:out/cek.json >/dev/null 2>&1; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          jq -cS '{data: .fact.data, today: .fact.today}' out/cek.json > /tmp/new_fact.json
+          git show HEAD:out/cek.json | jq -cS '{data: .fact.data, today: .fact.today}' > /tmp/old_fact.json
+
+          if diff -q /tmp/old_fact.json /tmp/new_fact.json >/dev/null; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload JSON artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: json-data
+          path: out/cek.json
+          retention-days: 1
+
+  generate-images:
+    needs: scrape-and-check
+    runs-on: ubuntu-24.04
+    if: needs.scrape-and-check.outputs.fact_data_changed == 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core fonts-dejavu-extra
+
+      - name: Download JSON artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: json-data
+          path: out/
+
+      - name: Create images directory
+        run: mkdir -p out/images
+
+      - name: Generate full schedule images
+        run: python src/gener_im_full.py
+
+      - name: Generate individual group images
+        run: python src/gener_im_1_G.py
+
+      - name: Upload images artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: schedule-images
+          path: out/images/
+          retention-days: 1
+
+  commit-and-push:
+    needs: [scrape-and-check, generate-images]
+    runs-on: ubuntu-24.04
+    if: always() && needs.scrape-and-check.result == 'success' && (needs.generate-images.result == 'success' || needs.generate-images.result == 'skipped')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download JSON artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: json-data
+          path: out/
+
+      - name: Download images artifact
+        if: needs.scrape-and-check.outputs.fact_data_changed == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: schedule-images
+          path: out/images/
+
+      - name: Configure Git
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+
+      - name: Commit and push changes
+        env:
+          BRANCH: ${{ github.ref_name }}
+        # Survives the weekly history squash landing while this run works
+        run: |
+          bash .github/scripts/push_schedule_update.sh "$BRANCH" \
+            "Update schedules (fact.data changed) - $(date -u +'%Y-%m-%d %H:%M:%S UTC')"

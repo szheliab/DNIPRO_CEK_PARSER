@@ -1,0 +1,43 @@
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = [".", "src"]
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["src/cek_parser"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+# Pre-existing test modules are kept byte-for-byte; new tests are linted and formatted.
+extend-exclude = [
+    "tests/test_cek_scraper.py",
+    "tests/test_custom_schedule.py",
+    "tests/test_gener_im_full.py",
+    "tests/test_workflow_fact_diff.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
+# Ukrainian text legitimately contains Cyrillic letters that look like Latin ones.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# Message-matching regexes stay on one line each, exactly as they were tested against.
+"src/cek_parser/parsing/*.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.14"
+mypy_path = "src"
+strict = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["bs4.*"]
+ignore_missing_imports = true
