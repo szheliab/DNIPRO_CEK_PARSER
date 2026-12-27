@@ -97,8 +97,8 @@ class PowercutScraper:
     def extract_modifications(self, message: str) -> list[Modification]:
         return extract_modifications(message, self.logger)
 
-    def extract_date(self, message: str) -> str | None:
-        return dates.extract_date(message, self.current_year, self.logger)
+    def extract_date(self, message: str, posted: datetime | None = None) -> str | None:
+        return dates.extract_date(message, self.current_year, self.logger, posted)
 
     def extract_message_timestamp(self, message_widget: Any) -> datetime | None:
         return telegram.extract_message_timestamp(message_widget, self.logger)
@@ -203,7 +203,7 @@ class PowercutScraper:
             if is_other_city(text):  # e.g. Pavlohrad
                 continue
 
-            date = self.extract_date(text)
+            date = self.extract_date(text, timestamp)
             if not date:  # no date in text: use the post date (or today)
                 date = timestamp.strftime(DATE_FORMAT) if timestamp else today_str
             date_obj = datetime.strptime(date, DATE_FORMAT).replace(tzinfo=KYIV_TZ)

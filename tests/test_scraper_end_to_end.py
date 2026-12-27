@@ -68,6 +68,22 @@ class TestScrapeMessages:
         _, schedules = scrape(message_widget(text, hours_ago(0)))
         assert today_key() in schedules
 
+    @pytest.mark.parametrize("day", [27, 31])  # 31 November does not exist
+    def test_mistyped_month_belongs_to_the_day_after_the_post(
+        self, monkeypatch: pytest.MonkeyPatch, day: int
+    ) -> None:
+        posted = datetime(2026, 12, day - 1, 23, 39, tzinfo=KYIV_TZ)
+        midnight = posted.replace(hour=0, minute=0)
+        monkeypatch.setattr(scraper_module, "kyiv_now", lambda: posted)
+        monkeypatch.setattr(scraper_module, "kyiv_midnight", lambda: midnight)
+        _, schedules = scrape(
+            message_widget(full_schedule_text(f"{day - 1} ГРУДНЯ", "08:00-11:00"), midnight),
+            message_widget(full_schedule_text(f"{day} ЛИСТОПАДА"), posted),
+        )
+        assert set(schedules) == {f"{day - 1}.12.2026", f"{day}.12.2026"}
+        assert schedules[f"{day - 1}.12.2026"][1.1] == ["08:00-11:00"]
+        assert schedules[f"{day}.12.2026"][1.1] == ["07:00-10:00"]
+
     def test_partial_update_replaces_its_time_range(self) -> None:
         label = ukrainian_date(kyiv_today())
         update = f"Зміни на {label} з 12:00 до 24:00\n🔹 Черга 1.1\n13:00-15:00"

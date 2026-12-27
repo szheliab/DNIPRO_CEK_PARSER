@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -66,6 +66,44 @@ class TestExtractDate:
         monkeypatch.setattr(dates, "kyiv_now", lambda: december)
         text = "31 листопада (помилка), правильно: 11 грудня"
         assert dates.extract_date(text, 2026, LOGGER) == "11.12.2026"
+
+    @pytest.mark.parametrize(
+        ("text", "posted", "expected"),
+        [
+            # mistyped month: the day after the post, the post day, a later month
+            ("27 ЛИСТОПАДА", (2026, 12, 26), "27.12.2026"),
+            ("26 ЛИСТОПАДА", (2026, 12, 26), "26.12.2026"),
+            ("27 ЛЮТОГО", (2026, 12, 26), "27.12.2026"),
+            # ... naming a day that does not exist
+            ("31 ЛИСТОПАДА", (2026, 12, 30), "31.12.2026"),
+            # ... across the month and year boundary
+            ("1 ГРУДНЯ", (2026, 12, 31), "01.01.2027"),
+            # plausible dates stay, in the year near the post
+            ("28 ГРУДНЯ", (2026, 12, 26), "28.12.2026"),
+            ("3 січня", (2026, 12, 26), "03.01.2027"),
+            ("31 грудня", (2027, 1, 1), "31.12.2026"),
+            # a plausible date wins over correcting another one
+            ("Замість 26 листопада: ГПВ 27 грудня", (2026, 12, 26), "27.12.2026"),
+            # the day does not match the post: not guessed
+            ("5 листопада", (2026, 12, 26), "05.11.2027"),
+            ("без дати", (2026, 12, 26), None),
+        ],
+    )
+    def test_date_is_resolved_near_the_post(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        text: str,
+        posted: tuple[int, int, int],
+        expected: str | None,
+    ) -> None:
+        posted_at = datetime(*posted, 23, 39, tzinfo=KYIV_TZ)
+        monkeypatch.setattr(dates, "kyiv_now", lambda: posted_at)
+        assert dates.extract_date(text, posted_at.year, LOGGER, posted_at) == expected
+
+    def test_post_day_is_taken_in_kyiv_time(self) -> None:
+        # 23:30 UTC on 26 December is already 27 December in Kyiv
+        posted = datetime(2026, 12, 26, 23, 30, tzinfo=UTC)
+        assert dates.extract_date("28 листопада", 2026, LOGGER, posted) == "28.12.2026"
 
 
 class TestPartialUpdates:

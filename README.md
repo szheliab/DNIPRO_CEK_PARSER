@@ -96,6 +96,10 @@ tests/                     # pytest (also runs the original unittest modules)
   "<number> <word>" pairs ("через 15 хвилин") are skipped, and so are impossible dates
   ("31 листопада"). Without a date the message belongs to the day it was posted.
 - The year is the Kyiv year; a month before the current one means next year.
+- The post time takes precedence over these rules: the first date from a day before to
+  14 days after the post is used. If there is none, a day number equal to the post day or the
+  next one means the month is mistyped ("27 листопада" or "31 листопада" posted the evening
+  before 27 or 31 December), and that day is used.
 - When the schedule message of a day has scrolled off the channel page, an additional outage
   posted later is added to that day's saved hours in `out/cek.json` instead of replacing them.
 
